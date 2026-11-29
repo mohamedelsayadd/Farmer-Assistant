@@ -44,6 +44,7 @@ class Settings(BaseSettings):
     renile_devices_summary_path: str = Field(alias="RENILE_DEVICES_SUMMARY_PATH")
     renile_complaints_path: str = Field(alias="RENILE_COMPLAINTS_PATH")
     renile_complaints_api_key: str = Field(alias="RENILE_COMPLAINTS_API_KEY")
+    current_readings_page_size: int = Field(default=10, alias="CURRENT_READINGS_PAGE_SIZE", gt=0)
 
     plant_disease_api_base_url: str = Field(alias="PLANT_DISEASE_API_BASE_URL")
     plant_disease_predict_path: str = Field(alias="PLANT_DISEASE_PREDICT_PATH")

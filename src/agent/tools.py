@@ -7,6 +7,7 @@ from typing import Any
 import httpx
 from agents import ModelBehaviorError, RunContextWrapper, function_tool
 
+from core.config import get_settings
 from core.logging import json_preview
 from memory.tool_cache import ToolCache
 from models.schemas.chat import UploadedImage
@@ -68,11 +69,19 @@ async def plant_diseases_detection(ctx: Context) -> str:
 
 
 @function_tool(failure_error_function=tool_failed)
-async def get_current_readings(ctx: Context) -> str:
-    """Get the latest farm sensor readings. Use for current, now, latest, or live readings questions."""
+async def get_current_readings(ctx: Context, page: int = 1) -> str:
+    """Get the latest farm sensor readings. Use for current, now, latest, or live readings questions.
+    Returns one page of devices; "pagination" tells whether more devices remain.
+
+    Args:
+        page: Page number, starting at 1. Ask for the next page only when the user wants to continue.
+    """
     context = ctx.context
-    result = await _cached(context, "get_current_readings", {}, lambda: context.renile_client.get_current_readings(context.jwt))
-    return _dump("get_current_readings", result)
+    # The full snapshot is cached once; each page is cut from it so large accounts never flood the context.
+    snapshot = await _cached(
+        context, "get_current_readings", {}, lambda: context.renile_client.get_current_readings(context.jwt)
+    )
+    return _dump("get_current_readings", paginate_snapshot(snapshot, page, get_settings().current_readings_page_size))
 
 
 @function_tool(failure_error_function=tool_failed)
@@ -231,6 +240,41 @@ async def _cached(
         conversation_id=context.conversation_id, tool_name=tool_name, arguments=arguments, result=result
     )
     return result
+
+
+def paginate_snapshot(snapshot: Any, page: int, page_size: int) -> Any:
+    """Keep only one page of devices from the current-readings snapshot, grouped under their projects."""
+    if not isinstance(snapshot, dict) or not isinstance(snapshot.get("projects"), list):
+        return snapshot
+    # Sorted so pages stay stable when the snapshot is refetched after the cache expires.
+    projects = sorted(snapshot["projects"], key=lambda project: str(project.get("project_name", "")))
+    devices = [
+        (project, device)
+        for project in projects
+        for device in sorted(project.get("devices") or [], key=lambda device: str(device.get("device_name", "")))
+    ]
+    total_pages = max(1, -(-len(devices) // page_size))
+    start = (page - 1) * page_size
+    page_devices = devices[start : start + page_size] if page >= 1 else []
+    page_projects: list[dict[str, Any]] = []
+    last_project = None
+    for project, device in page_devices:
+        if project is not last_project:
+            page_projects.append({**project, "devices": []})
+            last_project = project
+        page_projects[-1]["devices"].append(device)
+    return {
+        **{key: value for key, value in snapshot.items() if key != "projects"},
+        "projects": page_projects,
+        "pagination": {
+            "page": page,
+            "total_pages": total_pages,
+            "total_devices": len(devices),
+            "first_device": start + 1 if page_devices else 0,
+            "last_device": start + len(page_devices),
+            "has_more": page < total_pages,
+        },
+    }
 
 
 def resolve_device_id(raw_device_id: str, devices: list[dict[str, Any]]) -> str | None:

@@ -17,6 +17,7 @@ from agent.tools import (
     get_devices_status,
     get_last_duration_summary,
     get_specific_time_readings,
+    paginate_snapshot,
     plant_diseases_detection,
     register_complaint,
 )
@@ -51,7 +52,7 @@ def test_exposed_tool_names() -> None:
 
 
 @pytest.mark.parametrize(
-    "name", ["get_current_readings", "get_devices_ids", "plant_diseases_detection", "get_devices_status"]
+    "name", ["get_devices_ids", "plant_diseases_detection", "get_devices_status"]
 )
 def test_argumentless_tools_have_no_agent_arguments(name: str) -> None:
     assert SCHEMAS[name]["parameters"]["properties"] == {}
@@ -194,6 +195,70 @@ async def test_current_readings_tool_returns_backend_response_unchanged() -> Non
     result = await invoke(get_current_readings, _context())
 
     assert json.loads(result) == BACKEND_CURRENT_READINGS
+
+
+def test_current_readings_schema_has_only_optional_page() -> None:
+    parameters = SCHEMAS["get_current_readings"]["parameters"]
+
+    assert set(parameters["properties"]) == {"page"}
+    assert parameters["properties"]["page"]["type"] == "integer"
+    assert parameters["properties"]["page"]["default"] == 1
+
+
+def _snapshot(devices_per_project: dict[str, int]) -> dict:
+    return {
+        "generated_at": "2026-11-25T08:29:55Z",
+        "project_count": len(devices_per_project),
+        "device_count": sum(devices_per_project.values()),
+        "projects": [
+            {
+                "project_id": f"id-{name}",
+                "project_name": name,
+                "devices": [{"device_id": f"{name}-{i}", "device_name": f"{name}_{i:02d}", "readings": []} for i in range(count)],
+            }
+            for name, count in devices_per_project.items()
+        ],
+    }
+
+
+def _page_device_names(page: dict) -> list[str]:
+    return [device["device_name"] for project in page["projects"] for device in project["devices"]]
+
+
+def test_paginate_snapshot_splits_devices_across_projects() -> None:
+    snapshot = _snapshot({"B": 4, "A": 8})
+
+    first = paginate_snapshot(snapshot, 1, 10)
+    second = paginate_snapshot(snapshot, 2, 10)
+
+    assert _page_device_names(first) == [f"A_{i:02d}" for i in range(8)] + ["B_00", "B_01"]
+    assert [project["project_name"] for project in first["projects"]] == ["A", "B"]
+    assert first["pagination"] == {
+        "page": 1, "total_pages": 2, "total_devices": 12, "first_device": 1, "last_device": 10, "has_more": True
+    }
+    assert _page_device_names(second) == ["B_02", "B_03"]
+    assert second["pagination"]["has_more"] is False
+    assert second["device_count"] == 12 and second["generated_at"] == snapshot["generated_at"]
+
+
+def test_paginate_snapshot_small_account_fits_one_page_and_out_of_range_is_empty() -> None:
+    snapshot = _snapshot({"A": 3})
+
+    assert _page_device_names(paginate_snapshot(snapshot, 1, 10)) == ["A_00", "A_01", "A_02"]
+    assert paginate_snapshot(snapshot, 1, 10)["pagination"]["has_more"] is False
+    assert paginate_snapshot(snapshot, 5, 10)["projects"] == []
+    assert paginate_snapshot(snapshot, 0, 10)["projects"] == []
+
+
+async def test_current_readings_tool_returns_requested_page_from_one_cached_snapshot() -> None:
+    snapshot = _snapshot({"A": 25})
+    tool_cache = FakeToolCache({("get_current_readings", "{}"): snapshot})
+
+    result = json.loads(await invoke(get_current_readings, _context(tool_cache), page=3))
+
+    assert _page_device_names(result) == [f"A_{i:02d}" for i in range(20, 25)]
+    assert result["pagination"]["total_pages"] == 3
+    assert tool_cache.stored_results == []
 
 
 async def test_current_readings_tool_logs_do_not_include_jwt(caplog: pytest.LogCaptureFixture) -> None:
