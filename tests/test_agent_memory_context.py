@@ -139,7 +139,7 @@ def test_support_prompt_sensor_problem_skips_connection_and_power_checks() -> No
 
     assert "A. Sensor problem" in prompt
     assert "Do NOT ask about WiFi, renewal, power, or the indicator light" in prompt
-    assert "If the tool result confirms the missing or abnormal reading, go straight to Step 7." in prompt
+    assert "that the sensor is not sending readings, then go to Step 7." in prompt
     assert "B. Device problem" in prompt
 
 
@@ -162,12 +162,22 @@ def test_support_prompt_registers_complaint_before_final_reply() -> None:
 
     assert "# Step 7. Register the complaint" in prompt
     assert "Only reached from Step 2A or Step 6" in prompt
-    assert "عشان أسجل الشكوى، ممكن اسمك ورقم تليفونك؟" in prompt
-    assert "To register the complaint, could you share your name and phone number?" in prompt
+    assert "تحب نسجل شكوى لفريق ReNile عشان يتابع المشكلة مع حضرتك؟ لو موافق، ابعتلي اسم حضرتك ورقم الموبايل للتواصل." in prompt
+    assert "Would you like us to register a complaint so the ReNile team can follow up" in prompt
+    assert "Never register a complaint without the user's consent." in prompt
+    assert "If the user declines" in prompt
     assert "Call register_complaint once" in prompt
-    assert "Never call register_complaint until the user has written their name and phone number" in prompt
-    assert "In the turn where you ask for them, call no tool." in prompt
-    assert '"missing": "name_and_phone", ask the contact question' in prompt
+    assert "Never call register_complaint until the user has agreed and has written their name and phone number" in prompt
+    assert "In the turn where you ask for consent or contact details, call no tool." in prompt
+    assert '"missing": "name_and_phone", ask for the name and mobile number again' in prompt
+
+
+def test_support_prompt_splits_sensor_problems_into_no_readings_and_out_of_range() -> None:
+    prompt = support_prompt()
+
+    assert "Sensor not sending readings:" in prompt
+    assert "Readings out of range:" in prompt
+    assert "may mean the sensor needs calibration" in prompt
     assert '"invalid_field": "phone", ask for the phone number again only' in prompt
     assert "whether \"registered\" is true or false, reply with the Final Support Reply only" in prompt
     assert "AND the indicator light is on, go to Step 7." in prompt

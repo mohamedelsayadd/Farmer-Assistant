@@ -473,7 +473,7 @@ async def test_support_follow_up_starts_at_support_agent_without_handoff() -> No
 async def test_support_registers_complaint_then_gives_final_reply_and_ends_flow() -> None:
     history = [
         {"role": "user", "content": "جهاز GreenHouse Control Unit واقف خالص"},
-        {"role": "assistant", "content": "عشان أسجل الشكوى، ممكن اسمك ورقم تليفونك؟", "agent": SUPPORT_AGENT},
+        {"role": "assistant", "content": "تحب نسجل شكوى لفريق ReNile عشان يتابع المشكلة مع حضرتك؟ لو موافق، ابعتلي اسم حضرتك ورقم الموبايل للتواصل.", "agent": SUPPORT_AGENT},
     ]
     cache = FakeToolCache({("get_devices_status", "{}"): DEVICES_STATUS})
     complaint = {"device": "GreenHouse Control Unit", "name": "علي", "phone": "01001234567", "description": "الجهاز واقف"}
