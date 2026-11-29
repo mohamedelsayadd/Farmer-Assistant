@@ -69,19 +69,20 @@ async def plant_diseases_detection(ctx: Context) -> str:
 
 
 @function_tool(failure_error_function=tool_failed)
-async def get_current_readings(ctx: Context, page: int = 1) -> str:
+async def get_current_readings(ctx: Context, start_device: int = 1) -> str:
     """Get the latest farm sensor readings. Use for current, now, latest, or live readings questions.
-    Returns one page of devices; "pagination" tells whether more devices remain.
+    Returns a batch of devices; "pagination" tells whether more devices remain.
 
     Args:
-        page: Page number, starting at 1. Ask for the next page only when the user wants to continue.
+        start_device: Number of the first device to return, starting at 1. Use the last shown device number + 1
+            only when the user wants to continue.
     """
     context = ctx.context
     # The full snapshot is cached once; each page is cut from it so large accounts never flood the context.
     snapshot = await _cached(
         context, "get_current_readings", {}, lambda: context.renile_client.get_current_readings(context.jwt)
     )
-    return _dump("get_current_readings", paginate_snapshot(snapshot, page, get_settings().current_readings_page_size))
+    return _dump("get_current_readings", paginate_snapshot(snapshot, start_device, get_settings().current_readings_page_size))
 
 
 @function_tool(failure_error_function=tool_failed)
@@ -242,8 +243,8 @@ async def _cached(
     return result
 
 
-def paginate_snapshot(snapshot: Any, page: int, page_size: int) -> Any:
-    """Keep only one page of devices from the current-readings snapshot, grouped under their projects."""
+def paginate_snapshot(snapshot: Any, start_device: int, page_size: int) -> Any:
+    """Keep only one batch of devices, starting at the 1-based start_device, from the current-readings snapshot, grouped under their projects."""
     if not isinstance(snapshot, dict) or not isinstance(snapshot.get("projects"), list):
         return snapshot
     # Sorted so pages stay stable when the snapshot is refetched after the cache expires.
@@ -253,9 +254,8 @@ def paginate_snapshot(snapshot: Any, page: int, page_size: int) -> Any:
         for project in projects
         for device in sorted(project.get("devices") or [], key=lambda device: str(device.get("device_name", "")))
     ]
-    total_pages = max(1, -(-len(devices) // page_size))
-    start = (page - 1) * page_size
-    page_devices = devices[start : start + page_size] if page >= 1 else []
+    start = start_device - 1
+    page_devices = devices[start : start + page_size] if start_device >= 1 else []
     page_projects: list[dict[str, Any]] = []
     last_project = None
     for project, device in page_devices:
@@ -267,12 +267,10 @@ def paginate_snapshot(snapshot: Any, page: int, page_size: int) -> Any:
         **{key: value for key, value in snapshot.items() if key != "projects"},
         "projects": page_projects,
         "pagination": {
-            "page": page,
-            "total_pages": total_pages,
             "total_devices": len(devices),
             "first_device": start + 1 if page_devices else 0,
             "last_device": start + len(page_devices),
-            "has_more": page < total_pages,
+            "has_more": start + len(page_devices) < len(devices) and start_device >= 1,
         },
     }
 
