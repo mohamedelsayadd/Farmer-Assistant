@@ -16,6 +16,7 @@ class ReNileClient:
         self._current_path = settings.renile_current_readings_path
         self._historical_path = settings.renile_historical_readings_path
         self._devices_summary_path = settings.renile_devices_summary_path
+        self._open_alerts_path = settings.renile_open_alerts_path
         self._complaints_path = settings.renile_complaints_path
         self._complaints_api_key = settings.renile_complaints_api_key
         self._timeout = settings.http_timeout_seconds
@@ -42,6 +43,15 @@ class ReNileClient:
             raise ValueError("Unexpected devices status response shape")
         logger.info("renile_devices_status_completed devices=%s", len(response["devices"]))
         return response
+
+    async def get_open_alerts(self, jwt: str) -> list[dict[str, Any]]:
+        logger.info("renile_open_alerts_started path=%s", self._open_alerts_path)
+        response = await self._get(self._open_alerts_path, jwt, {})
+        if not isinstance(response, dict) or not isinstance(response.get("events"), list):
+            logger.error("renile_open_alerts_invalid_shape response_type=%s", type(response).__name__)
+            raise ValueError("Unexpected open alerts response shape")
+        logger.info("renile_open_alerts_completed alerts=%s", len(response["events"]))
+        return response["events"]
 
     async def create_complaint(self, device_id: str, name: str, phone: str, description: str) -> dict[str, Any]:
         # Authenticated by the service API key, not the user's JWT. Never retried: a retry could duplicate the complaint.
