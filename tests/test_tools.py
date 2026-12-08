@@ -12,6 +12,7 @@ from agent.tools import (
     TOOL_FAILED_MESSAGE,
     TOOLS,
     AgentContext,
+    get_current_alerts,
     get_current_readings,
     get_devices_ids,
     get_devices_status,
@@ -45,6 +46,7 @@ def test_exposed_tool_names() -> None:
     assert {tool.name for tool in TOOLS} == {
         "plant_diseases_detection",
         "get_current_readings",
+        "get_current_alerts",
         "get_devices_ids",
         "get_last_duration_summary",
         "get_specific_time_readings",
@@ -52,7 +54,7 @@ def test_exposed_tool_names() -> None:
 
 
 @pytest.mark.parametrize(
-    "name", ["get_devices_ids", "plant_diseases_detection", "get_devices_status"]
+    "name", ["get_devices_ids", "plant_diseases_detection", "get_devices_status", "get_current_alerts"]
 )
 def test_argumentless_tools_have_no_agent_arguments(name: str) -> None:
     assert SCHEMAS[name]["parameters"]["properties"] == {}
@@ -120,7 +122,20 @@ BACKEND_DEVICES_STATUS = {
 }
 
 
+BACKEND_OPEN_ALERTS = [
+    {"id": "alert-1", "device": "device-1", "sensor": "Temperature", "started_at": "2026-12-08T06:00:00Z", "read": False},
+    {"id": "alert-2", "device": "foreign", "sensor": "Humidity", "started_at": "2026-12-08T07:00:00Z", "read": True},
+]
+
+
 class FakeReNileClient:
+    def __init__(self, open_alerts: list[dict] | None = None) -> None:
+        self.open_alerts = BACKEND_OPEN_ALERTS if open_alerts is None else open_alerts
+
+    async def get_open_alerts(self, jwt: str) -> list[dict]:
+        assert jwt == "runtime-jwt"
+        return self.open_alerts
+
     async def get_current_readings(self, jwt: str) -> dict:
         assert jwt == "runtime-jwt"
         return BACKEND_CURRENT_READINGS
@@ -275,6 +290,52 @@ async def test_current_readings_tool_caches_result_per_conversation() -> None:
     await invoke(get_current_readings, _context(tool_cache))
 
     assert tool_cache.stored_results == [("conversation-1", "get_current_readings", {}, BACKEND_CURRENT_READINGS)]
+
+
+async def test_current_alerts_tool_adds_device_names_and_is_not_cached(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO)
+    tool_cache = FakeToolCache()
+
+    result = json.loads(await invoke(get_current_alerts, _context(tool_cache)))
+
+    assert result == {
+        "alerts": [
+            {**BACKEND_OPEN_ALERTS[0], "device_name": "Device 1"},
+            {**BACKEND_OPEN_ALERTS[1], "device_name": None},
+        ]
+    }
+    assert [tool for _, tool, _, _ in tool_cache.stored_results] == ["get_devices_ids"]
+    assert "runtime-jwt" not in caplog.text
+
+
+async def test_current_alerts_tool_without_alerts_skips_device_list() -> None:
+    tool_cache = FakeToolCache()
+    context = _context(tool_cache)
+    context.renile_client = FakeReNileClient(open_alerts=[])  # type: ignore[assignment]
+
+    result = json.loads(await invoke(get_current_alerts, context))
+
+    assert result == {"alerts": []}
+    assert tool_cache.stored_results == []
+
+
+async def test_renile_open_alerts_calls_alert_events_api(monkeypatch: pytest.MonkeyPatch) -> None:
+    requests = _renile_client_answering(monkeypatch, {"events": BACKEND_OPEN_ALERTS})
+
+    events = await ReNileClient(build_settings()).get_open_alerts("runtime-jwt")
+
+    assert events == BACKEND_OPEN_ALERTS
+    assert [(r.method, r.url.path, r.headers["Authorization"]) for r in requests] == [
+        ("GET", "/api/v1/alert-events/open", "JWT runtime-jwt")
+    ]
+
+
+@pytest.mark.parametrize("body", [[], {"events": None}, {"detail": "error"}])
+async def test_renile_open_alerts_rejects_unexpected_shape(monkeypatch: pytest.MonkeyPatch, body: object) -> None:
+    _renile_client_answering(monkeypatch, body)
+
+    with pytest.raises(ValueError):
+        await ReNileClient(build_settings()).get_open_alerts("runtime-jwt")
 
 
 async def test_devices_ids_tool_returns_backend_response_unchanged() -> None:

@@ -92,6 +92,22 @@ async def get_devices_ids(ctx: Context) -> str:
 
 
 @function_tool(failure_error_function=tool_failed)
+async def get_current_alerts(ctx: Context) -> str:
+    """Get the alerts (warnings) that are open right now on the user's devices.
+    Use when the user asks about current alerts, warnings, or alarms. Returns "alerts", each with its device_name."""
+    context = ctx.context
+    # Always fetched fresh: alerts open and close within minutes.
+    events = await context.renile_client.get_open_alerts(context.jwt)
+    names: dict[str, str] = {}
+    if events:
+        devices = await _devices(context)
+        if isinstance(devices, list):
+            names = {str(device.get("_id")): str(device.get("name")) for device in devices}
+    alerts = [{**event, "device_name": names.get(str(event.get("device")))} for event in events]
+    return _dump("get_current_alerts", {"alerts": alerts})
+
+
+@function_tool(failure_error_function=tool_failed)
 async def get_last_duration_summary(ctx: Context, device_id: str, start_time: str) -> str:
     """Get historical daily summary readings for a selected device and period.
     Use only after get_devices_ids returned the real device_id. NEVER pass a device name as device_id.
@@ -196,6 +212,7 @@ async def register_complaint(ctx: Context, device: str, name: str, phone: str, d
 TOOLS = [
     plant_diseases_detection,
     get_current_readings,
+    get_current_alerts,
     get_devices_ids,
     get_last_duration_summary,
     get_specific_time_readings,

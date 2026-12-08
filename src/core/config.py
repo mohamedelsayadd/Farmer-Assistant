@@ -42,6 +42,7 @@ class Settings(BaseSettings):
     renile_current_readings_path: str = Field(alias="RENILE_CURRENT_READINGS_PATH")
     renile_historical_readings_path: str = Field(alias="RENILE_HISTORICAL_READINGS_PATH")
     renile_devices_summary_path: str = Field(alias="RENILE_DEVICES_SUMMARY_PATH")
+    renile_open_alerts_path: str = Field(alias="RENILE_OPEN_ALERTS_PATH")
     renile_complaints_path: str = Field(alias="RENILE_COMPLAINTS_PATH")
     renile_complaints_api_key: str = Field(alias="RENILE_COMPLAINTS_API_KEY")
     current_readings_page_size: int = Field(default=10, alias="CURRENT_READINGS_PAGE_SIZE", gt=0)
