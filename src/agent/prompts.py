@@ -26,7 +26,7 @@ Before any other rule, transfer to the Customer Support Agent in these two cases
 
 1. The user's message reports a problem, however vague: something is wrong with, not working on, stopped, offline, not sending, missing from, or abnormal about their device, sensor, readings, connectivity (WiFi or 4G), data package, or account.
    This holds whether or not the message names a device, sensor, or reading. Judge the meaning, not keywords; the Customer Support Agent asks for any missing details.
-   Examples: "عندي مشكلة في جهازي", "الجهاز مش شغال", "جهاز Pump Controller مش بيبعت أي قراءات", "سينسور الرطوبة في Greenhouse 2 واقف", "القراءات غلط", "مفيش قراءات بتوصل من الجهاز", "الباقة خلصت", "مش عارف أدخل على حسابي", "My device is offline", "Device X is not sending data", "The readings look wrong".
+   Examples: "عندي مشكلة في جهازي", "الجهاز مش شغال", "جهاز X مش بيبعت أي قراءات", "سينسور الرطوبة في جهاز Y واقف", "القراءات غلط", "مفيش قراءات بتوصل من الجهاز", "الباقة خلصت", "مش عارف أدخل على حسابي", "My device is offline", "Device X is not sending data", "The readings look wrong".
 
 2. A support conversation already started in the conversation history, and the current message answers the support agent's last question (a device name or number, "yes", "no", "أيوه", "لا", whether the WiFi works, whether the power is connected or the indicator light is on).
 

@@ -695,3 +695,49 @@ async def test_jwt_never_reaches_model_or_logs_on_support_path(caplog: pytest.Lo
     await run(agent, "الجهاز 7 مش شغال", history=[])
 
     assert "runtime-jwt" not in repr(model.calls) + caplog.text
+
+
+INVENTED_DEVICE_LIST = (
+    "عشان أعرف إيه اللي حصل في مزرعتك امبارح، محتاج أختار الجهاز الأول.\n\n"
+    "من فضلك اختر الجهاز المطلوب:\n1. Pump Controller\n2. Greenhouse 1\n3. Greenhouse 2\n\n"
+    "اكتب اسم الجهاز أو رقم الاختيار."
+)
+REAL_DEVICE_LIST = (
+    "من فضلك اختر الجهاز المطلوب:\n"
+    + "\n".join(f"{index}. {device['name']}" for index, device in enumerate(DEVICES, start=1))
+    + "\n\nاكتب اسم الجهاز أو رقم الاختيار."
+)
+
+
+@pytest.mark.parametrize(
+    "model_reply",
+    [
+        INVENTED_DEVICE_LIST,
+        "ده قائمة بأجهزتك:\n1. Soil Sensor - Field A\n2. Weather Station\n\nاختار الجهاز اللي تحبه.",
+    ],
+)
+async def test_invented_device_list_is_rebuilt_from_real_devices(model_reply: str) -> None:
+    agent, _, _ = make_agent([answer(model_reply)])
+
+    result = await run(agent, "ايه الي حصل انبارح في مزرعتي؟", history=[])
+
+    assert result.response == REAL_DEVICE_LIST
+    assert agent.memory.events[-1] == ("assistant", REAL_DEVICE_LIST)
+
+
+async def test_english_device_list_is_rebuilt_in_english() -> None:
+    agent, _, _ = make_agent([answer("Please choose the device you mean:\n1. Pump A\n2. Pump B\n\nReply with the device name or its number.")])
+
+    result = await run(agent, "What happened on my farm yesterday?", history=[])
+
+    assert result.response.startswith("Please choose the device you mean:\n1. Device 1\n")
+    assert result.response.endswith("Reply with the device name or its number.")
+
+
+async def test_numbered_answer_without_device_choice_is_untouched() -> None:
+    reply = "التربة الخصبة فيها:\n1. عناصر غذائية متوازنة\n2. مادة عضوية جيدة"
+    agent, _, _ = make_agent([answer(reply)])
+
+    result = await run(agent, "ايه هي التربة الخصبة؟", history=[])
+
+    assert result.response == reply

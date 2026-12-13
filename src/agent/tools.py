@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -238,6 +239,48 @@ async def _historical(
 
     arguments = {"device_id": resolved_id, "start_time": start_time}
     return _dump(tool_name, await _cached(context, tool_name, arguments, lambda: fetch(resolved_id)))
+
+
+DEVICE_LIST_REPLIES = {
+    "ar": ("من فضلك اختر الجهاز المطلوب:", "اكتب اسم الجهاز أو رقم الاختيار.", "عذراً، البيانات غير متاحة حالياً."),
+    "en": ("Please choose the device you mean:", "Reply with the device name or its number.", "Sorry, the data is not available right now."),
+}
+# A reply that asks the user to pick from a list of their devices (canonical header or a free-worded variant).
+DEVICE_CHOICE_PATTERN = re.compile(
+    r"اخت[اي]?ر\S*\s+(?:ال)?جهاز|قائمة\s+(?:ب)?(?:ال)?أجهز|choose\s+(?:the|a|your)\s+device|list of (?:your )?devices",
+    re.IGNORECASE,
+)
+NUMBERED_LINE_PATTERN = re.compile(r"^\s*\d+[.)-]\s+\S", re.MULTILINE)
+
+
+async def ground_device_list(reply: str, context: AgentContext) -> str:
+    """Rebuild a device-choice list from the real get_devices_ids result.
+
+    The model sometimes writes the list without calling the tool and invents device names,
+    so the list a user picks from is always produced here, never by the model.
+    """
+    if not DEVICE_CHOICE_PATTERN.search(reply) or len(NUMBERED_LINE_PATTERN.findall(reply)) < 2:
+        return reply
+    language = "ar" if re.search(r"[\u0600-\u06FF]", reply) else "en"
+    header, footer, unavailable = DEVICE_LIST_REPLIES[language]
+    try:
+        devices = await _devices(context)
+    except (ValueError, httpx.HTTPError):
+        logger.exception("device_list_grounding_failed conversation_id=%s", context.conversation_id)
+        return unavailable
+    names = [str(device["name"]) for device in devices if isinstance(device, dict) and device.get("name")] if isinstance(devices, list) else []
+    if not names:
+        return unavailable
+    listing = "\n".join(f"{index}. {name}" for index, name in enumerate(names, start=1))
+    grounded = f"{header}\n{listing}\n\n{footer}"
+    if grounded != reply.strip():
+        logger.warning(
+            "device_list_grounded conversation_id=%s devices=%s reply_preview=%s",
+            context.conversation_id,
+            len(names),
+            json_preview(reply),
+        )
+    return grounded
 
 
 async def _devices(context: AgentContext) -> Any:

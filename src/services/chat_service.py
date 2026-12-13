@@ -8,7 +8,7 @@ from openai import OpenAIError
 from redis.exceptions import RedisError
 
 from agent.agent import FALLBACK_RESPONSE, MAX_TOOL_ROUNDS, build_messages, starting_agent, strip_thinking
-from agent.tools import AgentContext
+from agent.tools import AgentContext, ground_device_list
 from memory.redis_memory import RedisMemory
 from memory.tool_cache import ToolCache
 from models.schemas.chat import ChatRequest, ChatResponse
@@ -110,7 +110,8 @@ class ChatService:
         except MaxTurnsExceeded:
             logger.warning("agent_tool_round_limit_reached max_rounds=%s", MAX_TOOL_ROUNDS)
             return FALLBACK_RESPONSE, agent.name
-        return strip_thinking(result.final_output) or FALLBACK_RESPONSE, result.last_agent.name
+        reply = strip_thinking(result.final_output) or FALLBACK_RESPONSE
+        return await ground_device_list(reply, context), result.last_agent.name
 
 
 def plant_disease_metadata(prediction: dict[str, Any] | None) -> dict[str, str | None]:
