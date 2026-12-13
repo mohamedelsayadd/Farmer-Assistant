@@ -105,6 +105,13 @@ def test_system_prompt_hands_off_reported_support_problems() -> None:
     assert prompt.index("# Customer Support Handoff") < prompt.index("# Source of Truth")
 
 
+def test_handoff_prompts_pass_device_and_continue_without_greeting() -> None:
+    assert "set `device_name` to the exact name of the device the conversation is about" in system_prompt()
+    prompt = support_prompt()
+    assert "never greet the user, introduce yourself" in prompt
+    assert 'If a "Device under discussion" section is shown' in prompt
+
+
 def test_farmer_and_support_prompts_are_separate() -> None:
     assert SUPPORT_PROMPT not in SYSTEM_PROMPT
     assert "# ReNile Customer Support" not in system_prompt()

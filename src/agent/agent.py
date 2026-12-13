@@ -2,8 +2,9 @@ import json
 from datetime import date
 from typing import Any
 
-from agents import Agent, ModelSettings, OpenAIChatCompletionsModel, RunContextWrapper, TResponseInputItem
+from agents import Agent, ModelSettings, OpenAIChatCompletionsModel, RunContextWrapper, TResponseInputItem, handoff
 from openai import AsyncOpenAI
+from pydantic import BaseModel, Field
 
 from agent.prompts import SYSTEM_PROMPT
 from agent.support_prompts import FLOW_END_REPLIES, SUPPORT_PROMPT
@@ -57,11 +58,49 @@ async def support_instructions(ctx: RunContextWrapper[AgentContext], agent: Agen
     status = await context.tool_cache.get(
         conversation_id=context.conversation_id, tool_name="get_devices_status", arguments={}
     )
+    prompt = support_prompt()
+    device = await context.tool_cache.get(
+        conversation_id=context.conversation_id, tool_name=SUPPORT_DEVICE_CACHE_KEY, arguments={}
+    )
+    if isinstance(device, dict) and device.get("device_name"):
+        prompt += (
+            f"\n\n# Device under discussion\n\n{device['device_name']}\n"
+            "This is the device the conversation was about when it was transferred to you: treat it as "
+            "identified in Step 1 and do not ask for the device name."
+        )
     if status is None:
-        return support_prompt()
+        return prompt
     # Compact JSON: this payload is re-sent on every support turn.
     compact_status = json.dumps(status, ensure_ascii=False, separators=(",", ":"))
-    return f"{support_prompt()}\n\n# Device status already checked in this conversation\n\n{compact_status}"
+    return f"{prompt}\n\n# Device status already checked in this conversation\n\n{compact_status}"
+
+
+# Tool-cache entry holding the device the farmer agent named at handoff; kept across support turns.
+SUPPORT_DEVICE_CACHE_KEY = "support_device"
+
+
+class SupportHandoffInput(BaseModel):
+    device_name: str | None = Field(
+        default=None,
+        description=(
+            "Exact name of the device the conversation is about (named by the user, picked by number from a "
+            "device list, or whose readings were just reported). null if no device was discussed."
+        ),
+    )
+
+
+async def remember_support_device(ctx: RunContextWrapper[AgentContext], handoff_input: SupportHandoffInput) -> None:
+    # The support model doesn't reliably infer the device from history (e.g. the user typed "8" from a list),
+    # so the farmer agent passes it explicitly and support_instructions shows it.
+    if not handoff_input.device_name:
+        return
+    context = ctx.context
+    await context.tool_cache.set(
+        conversation_id=context.conversation_id,
+        tool_name=SUPPORT_DEVICE_CACHE_KEY,
+        arguments={},
+        result={"device_name": handoff_input.device_name.strip()},
+    )
 
 
 support_agent = Agent[AgentContext](
@@ -82,7 +121,7 @@ farmer_agent = Agent[AgentContext](
     name="Farmer Assistant",
     instructions=instructions,
     tools=TOOLS,
-    handoffs=[support_agent],
+    handoffs=[handoff(support_agent, input_type=SupportHandoffInput, on_handoff=remember_support_device)],
     model=model,
     model_settings=model_settings,
 )

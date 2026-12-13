@@ -408,7 +408,8 @@ async def test_jwt_and_image_bytes_never_reach_model_or_traces(caplog: pytest.Lo
 
 
 def test_support_agent_is_a_handoff_not_a_tool() -> None:
-    assert farmer_agent.handoffs == [support_agent]
+    assert [item.agent_name for item in farmer_agent.handoffs] == [support_agent.name]
+    assert "device_name" in farmer_agent.handoffs[0].input_json_schema["properties"]
     assert support_agent.name == "Customer Support Agent"
     assert "get_devices_status" not in {tool.name for tool in farmer_agent.tools}
     assert {tool.name for tool in support_agent.tools} == {"get_devices_status", "register_complaint"}
@@ -525,6 +526,35 @@ async def test_support_follow_up_sees_previous_device_status_without_calling_too
     assert "# Device status already checked in this conversation" in instructions
     assert json.dumps(DEVICES_STATUS, ensure_ascii=False, separators=(",", ":")) in instructions
     assert renile_client.status_calls == 0
+
+
+async def test_handoff_device_name_reaches_support_instructions() -> None:
+    history = [
+        {"role": "user", "content": "عايز قرائات امبارح"},
+        {"role": "assistant", "content": "من فضلك اختر الجهاز المطلوب:\n1. Basic Water Parameters\n8. pivot_control", "agent": FARMER_AGENT},
+        {"role": "user", "content": "8"},
+        {"role": "assistant", "content": "مفيش قراءات وصلت من الجهاز في الفترة دي", "agent": FARMER_AGENT},
+    ]
+    agent, model, renile_client = make_agent(
+        [
+            tool_call(HANDOFF, {"device_name": "pivot_control"}),
+            tool_call("get_devices_status", call_id="call-2"),
+            answer("متأكد إن الواي فاي في الموقع شغال؟"),
+        ]
+    )
+
+    await run(agent, "طيب ازاي اعرف المشكلة؟", history=history)
+
+    assert renile_client.status_calls == 1
+    assert "# Device under discussion\n\npivot_control" in model.calls[1][0]
+
+
+async def test_handoff_without_device_adds_no_device_section() -> None:
+    agent, model, _ = make_agent([tool_call(HANDOFF, {"device_name": None}), answer("ممكن تقولي اسم الجهاز؟")])
+
+    await run(agent, "الجهاز مش شغال", history=[])
+
+    assert "# Device under discussion" not in model.calls[-1][0]
 
 
 async def test_support_instructions_have_no_status_section_before_status_check() -> None:
