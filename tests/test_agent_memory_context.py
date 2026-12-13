@@ -91,7 +91,7 @@ def test_system_prompt_hands_off_reported_support_problems() -> None:
     assert "# Customer Support Handoff" in prompt
     assert "The user's message reports a problem, however vague" in prompt
     assert "whether or not the message names a device, sensor, or reading" in prompt
-    assert '"جهاز Pump Controller مش بيبعت أي قراءات"' in prompt
+    assert '"جهاز X مش بيبعت أي قراءات"' in prompt
     assert '"عندي مشكلة في جهازي"' in prompt
     assert "Asking for readings is not a problem report; reporting a problem with readings is." in prompt
     assert '"هاتلي قراءات الجهاز"' in prompt
