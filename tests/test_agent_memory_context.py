@@ -146,6 +146,9 @@ def test_system_prompt_lets_code_build_the_device_choice_list() -> None:
     assert "1. [device name]" not in prompt
 
 
+def test_system_prompt_asks_for_image_attachment_when_missing() -> None:
+    assert "ask them to send the plant image again as an attachment" in system_prompt()
+
 
 def test_handoff_prompts_pass_device_and_continue_without_greeting() -> None:
     assert "set `device_name` to the exact name of the device the conversation is about" in system_prompt()
@@ -258,6 +261,7 @@ def test_support_prompt_uses_the_prefetched_status() -> None:
 
     assert "call get_devices_status only if no status is shown" in prompt
     assert "call get_devices_status now" not in prompt
+
 
 def test_support_prompt_repeats_the_pending_question_on_off_topic_answers() -> None:
     prompt = support_prompt()

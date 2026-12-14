@@ -9,7 +9,7 @@ from openai import OpenAIError
 from redis.exceptions import RedisError
 
 from agent.agent import FALLBACK_RESPONSE, MAX_TOOL_ROUNDS, build_messages, starting_agent, strip_thinking
-from agent.tools import AgentContext, ground_device_list
+from agent.tools import PLANT_DIAGNOSIS_FAILED_REPLIES, AgentContext, ground_device_list, reply_language
 from memory.redis_memory import RedisMemory
 from memory.tool_cache import ToolCache
 from models.schemas.chat import ChatRequest, ChatResponse
@@ -114,6 +114,9 @@ class ChatService:
         except MaxTurnsExceeded:
             logger.warning("agent_tool_round_limit_reached max_rounds=%s", MAX_TOOL_ROUNDS)
             return FALLBACK_RESPONSE, agent.name
+        if context.plant_failed:
+            # The model words tool failures loosely; a failed diagnosis always gets the fixed reply.
+            return PLANT_DIAGNOSIS_FAILED_REPLIES[reply_language(context.user_messages)], result.last_agent.name
         reply = strip_thinking(result.final_output) or FALLBACK_RESPONSE
         return await ground_device_list(reply, context), result.last_agent.name
 

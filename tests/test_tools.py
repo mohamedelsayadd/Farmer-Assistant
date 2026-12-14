@@ -8,8 +8,8 @@ from agents.tool_context import ToolContext
 import httpx
 
 from agent.tools import (
+    PLANT_DIAGNOSIS_FAILED_REPLIES,
     SUPPORT_TOOLS,
-    TOOL_FAILED_MESSAGE,
     TOOLS,
     AgentContext,
     ask_device_choice,
@@ -469,8 +469,43 @@ async def test_plant_diseases_detection_tool_requires_an_image() -> None:
 
     result = await invoke(plant_diseases_detection, context)
 
-    assert result == TOOL_FAILED_MESSAGE
+    assert result == PLANT_DIAGNOSIS_FAILED_REPLIES["ar"]
     assert context.plant_prediction is None
+
+
+class FailingPlantDiseaseClient:
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
+    async def predict(self, image_bytes: bytes, filename: str, content_type: str | None) -> dict:
+        raise self.error
+
+
+_PREDICT_REQUEST = httpx.Request("POST", "http://plant/api/v1/predict")
+
+
+@pytest.mark.parametrize(
+    ("error", "logged"),
+    [
+        (httpx.HTTPStatusError("boom", request=_PREDICT_REQUEST, response=httpx.Response(500, request=_PREDICT_REQUEST)), "status_code=500"),
+        (httpx.ReadTimeout("timed out", request=_PREDICT_REQUEST), "status_code=None error_type=ReadTimeout"),
+    ],
+)
+@pytest.mark.parametrize(("user_messages", "language"), [(["شخص النبات"], "ar"), (["What disease is this?"], "en")])
+async def test_plant_tool_failure_returns_fixed_reply(
+    caplog: pytest.LogCaptureFixture, error: Exception, logged: str, user_messages: list[str], language: str
+) -> None:
+    context = _context(image=UploadedImage(filename="plant.jpg", content_type="image/jpeg", content=b"fake-image"))
+    context.plant_disease_client = FailingPlantDiseaseClient(error)  # type: ignore[assignment]
+    context.user_messages = user_messages
+
+    result = await invoke(plant_diseases_detection, context)
+
+    assert result == PLANT_DIAGNOSIS_FAILED_REPLIES[language]
+    assert context.plant_failed is True
+    assert context.plant_prediction is None
+    assert "plant_diagnosis_failed conversation_id=conversation-1" in caplog.text
+    assert logged in caplog.text
 
 
 @pytest.mark.parametrize(

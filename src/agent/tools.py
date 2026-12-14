@@ -39,9 +39,16 @@ class AgentContext:
     user_messages: list[str] = field(default_factory=list)
     # Set by the handoff callbacks: at most one handoff per request.
     handed_off: bool = False
+    # Set when plant diagnosis failed; ChatService then replies with the fixed failure text.
+    plant_failed: bool = False
 
 
 Context = RunContextWrapper[AgentContext]
+
+PLANT_DIAGNOSIS_FAILED_REPLIES = {
+    "ar": "خدمة تشخيص أمراض النباتات مش متاحة دلوقتي، جرّب تبعت الصورة تاني بعد شوية.",
+    "en": "The plant disease diagnosis service isn't available right now. Please try sending the image again in a little while.",
+}
 
 
 def reply_language(user_messages: list[str]) -> str:
@@ -64,6 +71,22 @@ def tool_failed(ctx: RunContextWrapper[Any], error: Exception) -> str:
     return TOOL_FAILED_MESSAGE
 
 
+def plant_tool_failed(ctx: RunContextWrapper[AgentContext], error: Exception) -> str:
+    if not isinstance(error, (ValueError, httpx.HTTPError, ModelBehaviorError)):
+        raise error
+    context = ctx.context
+    status_code = error.response.status_code if isinstance(error, httpx.HTTPStatusError) else None
+    logger.error(
+        "plant_diagnosis_failed conversation_id=%s status_code=%s error_type=%s",
+        context.conversation_id,
+        status_code,
+        type(error).__name__,
+        exc_info=error,
+    )
+    context.plant_failed = True
+    return PLANT_DIAGNOSIS_FAILED_REPLIES[reply_language(context.user_messages)]
+
+
 def device_choice_failed(ctx: RunContextWrapper[AgentContext], error: Exception) -> str:
     # Under StopAtTools this output is the user's reply, so it must be the fixed unavailable text.
     if not isinstance(error, (ValueError, httpx.HTTPError, ModelBehaviorError)):
@@ -73,7 +96,11 @@ def device_choice_failed(ctx: RunContextWrapper[AgentContext], error: Exception)
     return DEVICE_LIST_REPLIES[reply_language(context.user_messages)][2]
 
 
-@function_tool(failure_error_function=tool_failed)
+def has_image(ctx: RunContextWrapper[AgentContext], agent: Any) -> bool:
+    return ctx.context.image is not None
+
+
+@function_tool(failure_error_function=plant_tool_failed, is_enabled=has_image)
 async def plant_diseases_detection(ctx: Context) -> str:
     """Diagnose an uploaded plant image for disease. Use when the current user request includes a plant image upload."""
     context = ctx.context

@@ -14,9 +14,10 @@ from openai.types.responses import ResponseFunctionToolCall, ResponseOutputMessa
 from redis.exceptions import RedisError
 
 from agent.agent import FALLBACK_RESPONSE, MAX_TOOL_ROUNDS, farmer_agent, starting_agent, support_agent
-from agent.tools import TOOL_FAILED_MESSAGE, resolve_device_id
+from agent.tools import PLANT_DIAGNOSIS_FAILED_REPLIES, TOOL_FAILED_MESSAGE, resolve_device_id
 from conftest import FakeToolCache
 from models.schemas.chat import ChatRequest, ChatResponse, UploadedImage
+from services.chat_request_processor import IMAGE_UPLOAD_MESSAGE
 from services.chat_service import ChatService
 
 DEVICES = [{"_id": f"device-{index}", "name": f"Device {index}"} for index in range(1, 7)] + [
@@ -137,6 +138,12 @@ class FakePlantDiseaseClient:
         return {"is_plant": True, "is_healthy": False, "disease": "potato early blight", "source": "yolo"}
 
 
+class FailingPlantDiseaseClient:
+    async def predict(self, image_bytes: bytes, filename: str, content_type: str | None) -> dict:
+        request = httpx.Request("POST", "http://plant/api/v1/predict")
+        raise httpx.HTTPStatusError("boom", request=request, response=httpx.Response(500, request=request))
+
+
 class FakeMemory:
     def __init__(self, history: list[dict]) -> None:
         self.history = history
@@ -186,13 +193,15 @@ def make_agent(
     return harness, harness.model, harness.renile_client
 
 
-async def run(harness: Harness, message: str = "7", history: list | None = None, image: Any = None) -> Result:
+async def run(
+    harness: Harness, message: str = "7", history: list | None = None, image: Any = None, plant_client: Any = None
+) -> Result:
     harness.memory = FakeMemory(HISTORY if history is None else history)
     service = ChatService(
         memory=harness.memory,  # type: ignore[arg-type]
         renile_client=harness.renile_client,  # type: ignore[arg-type]
         tool_cache=harness.tool_cache,
-        plant_disease_client=FakePlantDiseaseClient(),  # type: ignore[arg-type]
+        plant_disease_client=plant_client or FakePlantDiseaseClient(),
         run_config=RunConfig(model=harness.model),
     )
     chat = await service.chat(
@@ -344,13 +353,39 @@ async def test_failed_tool_is_reported_to_model_and_run_continues(caplog: pytest
     assert "runtime-jwt" not in caplog.text
 
 
-async def test_plant_tool_without_image_fails() -> None:
-    agent, _, _ = make_agent([tool_call("plant_diseases_detection"), answer("ابعت صورة")])
+async def test_plant_tool_hidden_without_image() -> None:
+    agent, model, _ = make_agent([tool_call("plant_diseases_detection"), answer("ابعت الصورة كمرفق")])
 
-    result = await run(agent, "شخص النبات", history=[])
+    result = await run(agent, "بعتلك الصوره", history=[])
 
-    assert result.tool_outputs[0].output == TOOL_FAILED_MESSAGE
+    assert "plant_diseases_detection" not in model.offered[0]
+    # A call to the hidden tool is reported back to the model instead of failing the turn.
+    assert result.tool_outputs[0].output == "Tool 'plant_diseases_detection' not found."
+    assert result.response == "ابعت الصورة كمرفق"
+    assert agent.memory.events[-1] == ("assistant", "ابعت الصورة كمرفق")
     assert (result.chat.source, result.chat.disease) == (None, None)
+
+
+async def test_plant_failure_reply_is_fixed(caplog: pytest.LogCaptureFixture) -> None:
+    agent, model, _ = make_agent([tool_call("plant_diseases_detection"), answer("عذراً، البيانات غير متاحة حالياً. ارفع الصورة تاني")])
+
+    result = await run(agent, "قولي ايه المرض", history=[], image=IMAGE, plant_client=FailingPlantDiseaseClient())
+
+    assert result.response == PLANT_DIAGNOSIS_FAILED_REPLIES["ar"]
+    assert result.tool_outputs[0].output == PLANT_DIAGNOSIS_FAILED_REPLIES["ar"]
+    assert len(model.calls) == 2
+    assert agent.memory.events[-1] == ("assistant", PLANT_DIAGNOSIS_FAILED_REPLIES["ar"])
+    assert (result.chat.source, result.chat.disease) == (None, None)
+    assert "plant_diagnosis_failed conversation_id=conversation-1 status_code=500" in caplog.text
+
+
+async def test_plant_failure_reply_follows_last_text_language_for_image_only_message() -> None:
+    history = [{"role": "user", "content": "What is wrong with my tomato?"}, {"role": "assistant", "content": "Send a photo."}]
+    agent, _, _ = make_agent([tool_call("plant_diseases_detection"), answer("unused")])
+
+    result = await run(agent, IMAGE_UPLOAD_MESSAGE, history=history, image=IMAGE, plant_client=FailingPlantDiseaseClient())
+
+    assert result.response == PLANT_DIAGNOSIS_FAILED_REPLIES["en"]
 
 
 async def test_redis_error_in_tool_is_not_reported_to_model() -> None:
