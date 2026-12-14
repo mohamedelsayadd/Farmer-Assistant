@@ -147,7 +147,11 @@ def test_system_prompt_lets_code_build_the_device_choice_list() -> None:
 
 
 def test_system_prompt_asks_for_image_attachment_when_missing() -> None:
-    assert "ask them to send the plant image again as an attachment" in system_prompt()
+    prompt = system_prompt()
+    assert "reply with exactly the Image Again Reply" in prompt
+    assert "الصورة مش بتتحفظ عندي بين الرسايل، ممكن تبعتها تاني كمرفق عشان أقدر أشخصها؟" in prompt
+    assert "never transfer this to support" in prompt
+    assert "is never a device problem: it stays with you" in prompt
 
 
 def test_handoff_prompts_pass_device_and_continue_without_greeting() -> None:
