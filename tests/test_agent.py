@@ -419,13 +419,12 @@ def test_support_agent_is_a_handoff_not_a_tool() -> None:
     assert "data-package" in support_agent.handoff_description
 
 
-async def test_device_problem_is_handed_off_to_support_which_checks_status() -> None:
+STATUS_SECTION = "# Device status already checked in this conversation"
+
+
+async def test_device_problem_is_handed_off_to_support_with_status_prefetched() -> None:
     agent, model, renile_client = make_agent(
-        [
-            tool_call(HANDOFF),
-            tool_call("get_devices_status", call_id="call-2"),
-            answer("تاريخ تجديد باقة الجهاز انتهى، ومحتاج تشحن الباقة."),
-        ]
+        [tool_call(HANDOFF), answer("تاريخ تجديد باقة الجهاز انتهى، ومحتاج تشحن الباقة.")]
     )
 
     result = await run(agent, "جهاز GreenHouse Control Unit مش شغال", history=[])
@@ -436,21 +435,21 @@ async def test_device_problem_is_handed_off_to_support_which_checks_status() -> 
     assert SUPPORT_MARKER not in instructions[0]
     assert all(SUPPORT_MARKER in text for text in instructions[1:])
     assert "Today's date:" in instructions[1]
-    assert [item.name for item in result.tool_outputs] == [HANDOFF, "get_devices_status"]
-    assert json.loads(result.tool_outputs[1].output) == DEVICES_STATUS
+    assert STATUS_SECTION in instructions[1]
+    assert [item.name for item in result.tool_outputs] == [HANDOFF]
     assert agent.memory.events == [
         ("user", "جهاز GreenHouse Control Unit مش شغال"),
         ("assistant", "تاريخ تجديد باقة الجهاز انتهى، ومحتاج تشحن الباقة."),
     ]
 
 
-async def test_support_asks_for_device_before_checking_status() -> None:
+async def test_support_asks_for_device_with_status_prefetched() -> None:
     agent, model, renile_client = make_agent([tool_call(HANDOFF), answer("ممكن تقولي اسم الجهاز؟")])
 
     result = await run(agent, "الجهاز مش شغال", history=[])
 
     assert result.response == "ممكن تقولي اسم الجهاز؟"
-    assert renile_client.status_calls == 0
+    assert renile_client.status_calls == 1
     assert SUPPORT_MARKER in model.calls[-1][0]
 
 
@@ -538,11 +537,7 @@ async def test_handoff_device_name_reaches_support_instructions() -> None:
         {"role": "assistant", "content": "مفيش قراءات وصلت من الجهاز في الفترة دي", "agent": FARMER_AGENT},
     ]
     agent, model, renile_client = make_agent(
-        [
-            tool_call(HANDOFF, {"device_name": "pivot_control"}),
-            tool_call("get_devices_status", call_id="call-2"),
-            answer("متأكد إن الواي فاي في الموقع شغال؟"),
-        ]
+        [tool_call(HANDOFF, {"device_name": "pivot_control"}), answer("متأكد إن الواي فاي في الموقع شغال؟")]
     )
 
     await run(agent, "طيب ازاي اعرف المشكلة؟", history=history)
@@ -559,12 +554,53 @@ async def test_handoff_without_device_adds_no_device_section() -> None:
     assert "# Device under discussion" not in model.calls[-1][0]
 
 
-async def test_support_instructions_have_no_status_section_before_status_check() -> None:
-    agent, model, _ = make_agent([tool_call(HANDOFF), answer("ممكن تقولي اسم الجهاز؟")])
+async def test_handoff_without_device_clears_device_from_earlier_handoff() -> None:
+    cache = FakeToolCache({("support_device", "{}"): {"device_name": "Old Pump"}})
+    agent, model, _ = make_agent([tool_call(HANDOFF, {"device_name": None}), answer("ممكن تقولي اسم الجهاز؟")], tool_cache=cache)
+
+    await run(agent, "عندي مشكلة تانية في جهاز", history=[])
+
+    assert "# Device under discussion" not in model.calls[-1][0]
+    assert "Old Pump" not in model.calls[-1][0]
+
+
+@pytest.mark.parametrize("device_name", ["GreenHouse Control Unit", None])
+async def test_handoff_prefetches_status_into_first_support_prompt(device_name: str | None) -> None:
+    agent, model, renile_client = make_agent([tool_call(HANDOFF, {"device_name": device_name}), answer("next")])
 
     await run(agent, "الجهاز مش شغال", history=[])
 
-    assert "# Device status already checked" not in model.calls[-1][0]
+    assert renile_client.status_calls == 1
+    assert STATUS_SECTION in model.calls[1][0]
+    assert json.dumps(DEVICES_STATUS, ensure_ascii=False, separators=(",", ":")) in model.calls[1][0]
+
+
+async def test_handoff_refreshes_stale_cached_status() -> None:
+    stale = {"devices": [{"id": "stale-device", "name": "Stale"}]}
+    agent, model, _ = make_agent(
+        [tool_call(HANDOFF), answer("next")], tool_cache=FakeToolCache({("get_devices_status", "{}"): stale})
+    )
+
+    await run(agent, "الجهاز مش شغال", history=[])
+
+    assert "stale-device" not in model.calls[1][0]
+    assert json.dumps(DEVICES_STATUS, ensure_ascii=False, separators=(",", ":")) in model.calls[1][0]
+
+
+async def test_status_prefetch_failure_is_logged_and_handoff_continues(caplog: pytest.LogCaptureFixture) -> None:
+    class DownStatusReNileClient(FakeReNileClient):
+        async def get_devices_status(self, jwt: str) -> dict:
+            raise httpx.ConnectError("renile down")
+
+    agent, model, _ = make_agent(
+        [tool_call(HANDOFF), answer("ممكن تقولي اسم الجهاز؟")], renile_client=DownStatusReNileClient()
+    )
+
+    result = await run(agent, "الجهاز مش شغال", history=[])
+
+    assert result.response == "ممكن تقولي اسم الجهاز؟"
+    assert STATUS_SECTION not in model.calls[1][0]
+    assert "support_status_prefetch_failed conversation_id=conversation-1" in caplog.text
 
 
 async def test_support_hands_unrelated_message_back_to_farmer() -> None:
@@ -630,14 +666,14 @@ async def test_support_flow_sees_device_connectivity(status: dict, reply: str) -
             return status
 
     agent, model, renile_client = make_agent(
-        [tool_call(HANDOFF), tool_call("get_devices_status", call_id="call-2"), answer(reply), answer("next")],
+        [tool_call(HANDOFF), answer(reply), answer("next")],
         renile_client=StatusReNileClient(),
     )
 
     result = await run(agent, "جهاز GreenHouse Control Unit واقف خالص", history=[])
 
     assert result.response == reply
-    assert json.loads(result.tool_outputs[1].output) == status
+    assert json.dumps(status, ensure_ascii=False, separators=(",", ":")) in model.calls[1][0]
     assert agent.memory.agents == [SUPPORT_AGENT]
 
     history = [

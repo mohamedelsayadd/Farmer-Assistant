@@ -1,7 +1,9 @@
 import json
+import logging
 from datetime import date
 from typing import Any
 
+import httpx
 from agents import (
     Agent,
     ModelSettings,
@@ -16,7 +18,7 @@ from pydantic import BaseModel, Field
 
 from agent.prompts import SYSTEM_PROMPT
 from agent.support_prompts import FLOW_END_REPLIES, SUPPORT_PROMPT
-from agent.tools import SUPPORT_TOOLS, TOOLS, AgentContext
+from agent.tools import SUPPORT_TOOLS, TOOLS, AgentContext, fetch_devices_status
 from core.config import get_settings
 from memory.redis_memory import MemoryMessage
 from models.schemas.chat import UploadedImage
@@ -24,6 +26,8 @@ from models.schemas.chat import UploadedImage
 IMAGE_ATTACHMENT_MARKER = "[The user attached a plant image with this message.]"
 MAX_TOOL_ROUNDS = 4
 FALLBACK_RESPONSE = "معلش، مش قادر أوصل لإجابة واضحة دلوقتي."
+
+logger = logging.getLogger(__name__)
 
 settings = get_settings()
 
@@ -98,17 +102,22 @@ class SupportHandoffInput(BaseModel):
 
 
 async def remember_support_device(ctx: RunContextWrapper[AgentContext], handoff_input: SupportHandoffInput) -> None:
-    # The support model doesn't reliably infer the device from history (e.g. the user typed "8" from a list),
-    # so the farmer agent passes it explicitly and support_instructions shows it.
-    if not handoff_input.device_name:
-        return
     context = ctx.context
+    # The support model doesn't reliably infer the device from history (e.g. the user typed "8" from a list),
+    # so the farmer agent passes it explicitly and support_instructions shows it. A handoff without a device
+    # is a new problem, so it clears the device saved by an earlier handoff.
+    device_name = (handoff_input.device_name or "").strip() or None
     await context.tool_cache.set(
         conversation_id=context.conversation_id,
         tool_name=SUPPORT_DEVICE_CACHE_KEY,
         arguments={},
-        result={"device_name": handoff_input.device_name.strip()},
+        result={"device_name": device_name},
     )
+    # Support needs the connectivity fields from its first message; the model skips the status tool too often.
+    try:
+        await fetch_devices_status(context)
+    except (ValueError, httpx.HTTPError):
+        logger.exception("support_status_prefetch_failed conversation_id=%s", context.conversation_id)
 
 
 support_agent = Agent[AgentContext](

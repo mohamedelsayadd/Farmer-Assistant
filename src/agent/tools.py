@@ -187,13 +187,16 @@ async def get_devices_status(ctx: Context) -> str:
     Returns "devices", each with: id, name, connectivityType (WIFI or 4G), connectivityRenewType
     (automatic or manual, 4G only), expiration_date (manual 4G renewal only), and readings per sensor
     (value, unit, last_read_at, normal_range)."""
+    return _dump("get_devices_status", await fetch_devices_status(ctx.context))
+
+
+async def fetch_devices_status(context: AgentContext) -> dict[str, Any]:
     # Always fetched fresh, then saved so later support turns see it in the support instructions.
-    context = ctx.context
     result = await context.renile_client.get_devices_status(context.jwt)
     await context.tool_cache.set(
         conversation_id=context.conversation_id, tool_name="get_devices_status", arguments={}, result=result
     )
-    return _dump("get_devices_status", result)
+    return result
 
 
 @function_tool(failure_error_function=tool_failed)

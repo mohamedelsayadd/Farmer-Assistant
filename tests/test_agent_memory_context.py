@@ -251,6 +251,13 @@ def test_support_prompt_ends_the_flow_on_a_declined_complaint() -> None:
     assert "if the user later explicitly asks to register a complaint" in prompt
     assert "Ask the consent question only once per complaint attempt" in prompt
 
+
+def test_support_prompt_uses_the_prefetched_status() -> None:
+    prompt = support_prompt()
+
+    assert "call get_devices_status only if no status is shown" in prompt
+    assert "call get_devices_status now" not in prompt
+
 def test_support_prompt_repeats_the_pending_question_on_off_topic_answers() -> None:
     prompt = support_prompt()
 

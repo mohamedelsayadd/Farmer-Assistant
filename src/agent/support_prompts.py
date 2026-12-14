@@ -46,11 +46,11 @@ If the current message does not answer your pending question (for example, it ta
 
 # Step 1. Identify the device
 
-- Look for the device name or ID anywhere in the conversation, including the message that started this transfer. If found, call get_devices_status immediately and do not ask for it again.
-  Example: the user wrote "جهاز X واقف خالص" → the device is "X": call get_devices_status now, without asking for the device.
-- If a "Device under discussion" section is shown at the end of this prompt, that device is identified: call get_devices_status now and do not ask for the device name.
+- Look for the device name or ID anywhere in the conversation, including the message that started this transfer. If found, use the device status shown at the end of this prompt; call get_devices_status only if no status is shown, and do not ask for it again.
+  Example: the user wrote "جهاز X واقف خالص" → the device is "X": continue with its status, without asking for the device.
+- If a "Device under discussion" section is shown at the end of this prompt, that device is identified: use the device status shown at the end of this prompt; call get_devices_status only if no status is shown. Do not ask for the device name.
 - The device counts as identified also when the user picked it by number from a numbered device list shown earlier (the number maps to the name next to it in that list), or when an earlier assistant reply named the device being discussed (for example, the device whose readings were just reported).
-  Example: an earlier reply listed "8. pivot_control", the user answered "8", and the next reply was about pivot_control → the device is "pivot_control": call get_devices_status now, without asking for the device.
+  Example: an earlier reply listed "8. pivot_control", the user answered "8", and the next reply was about pivot_control → the device is "pivot_control": continue with its status, without asking for the device.
 - If no device name was given, ask for it first:
   Arabic: "ممكن تقولي اسم الجهاز؟"
   English: "Could you tell me the device name?"
