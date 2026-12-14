@@ -154,6 +154,13 @@ def test_system_prompt_asks_for_image_attachment_when_missing() -> None:
     assert "is never a device problem: it stays with you" in prompt
 
 
+def test_system_prompt_has_a_closing_reply_for_short_closings() -> None:
+    prompt = system_prompt()
+    assert "gets exactly the Closing Reply: the English version when the message is English" in prompt
+    assert "حاضر، لو احتجت أي حاجة تانية أنا موجود 🌱" in prompt
+    assert "Sure, if you need anything else, I'm here 🌱" in prompt
+
+
 def test_handoff_prompts_pass_device_and_continue_without_greeting() -> None:
     assert "set `device_name` to the exact name of the device the conversation is about" in system_prompt()
     prompt = support_prompt()
