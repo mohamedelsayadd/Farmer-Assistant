@@ -114,9 +114,10 @@ async def remember_support_device(ctx: RunContextWrapper[AgentContext], handoff_
 support_agent = Agent[AgentContext](
     name="Customer Support Agent",
     handoff_description=(
-        "Troubleshoots any problem the user reports with their devices, sensors, readings (missing, wrong, "
-        "strange), WiFi/4G connectivity, data package, or account, even vague ones like "
-        "'I have a problem with my device'. Not for requests to view readings."
+        "Handles device connectivity (WiFi/4G, power, indicator light, 'is my device connected?', "
+        "'how do I check the connection?'), problems with devices or sensors, abnormal or missing readings, "
+        "and data-package/SIM renewal problems, even vague ones like 'I have a problem with my device'. "
+        "Not for viewing readings, account questions, or configuration how-to questions."
     ),
     instructions=support_instructions,
     tools=SUPPORT_TOOLS,
