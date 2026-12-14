@@ -157,7 +157,7 @@ def test_system_prompt_asks_for_image_attachment_when_missing() -> None:
 def test_system_prompt_has_a_closing_reply_for_short_closings() -> None:
     prompt = system_prompt()
     assert "gets exactly the Closing Reply: the English version when the message is English" in prompt
-    assert "حاضر، لو احتجت أي حاجة تانية أنا موجود 🌱" in prompt
+    assert "لو احتجت أي حاجة تانية أنا موجود 🌱" in prompt
     assert "Sure, if you need anything else, I'm here 🌱" in prompt
 
 
