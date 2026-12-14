@@ -292,3 +292,13 @@ def test_support_prompt_has_fixed_replies_in_both_languages() -> None:
     assert "Decide the reply language only from the text the user actually typed" in prompt
     for reply in FLOW_END_REPLIES:
         assert reply in SUPPORT_PROMPT
+
+
+def test_support_prompt_has_fixed_power_and_wifi_replies_that_keep_the_flow_open() -> None:
+    from agent.support_prompts import SUPPORT_PROMPT
+
+    assert "reply with exactly the Power Reply. This answers your question; it is never out of scope." in SUPPORT_PROMPT
+    assert "reply with exactly the WiFi Reply. This answers your question; it is never out of scope." in SUPPORT_PROMPT
+    assert "وصّل الكهربا للجهاز كويس واتأكد إن اللمبة بتاعته منورة، وبلغني لما تنور." in SUPPORT_PROMPT
+    assert "go to Step 7, even if they also ask what to do now." in SUPPORT_PROMPT
+    assert "The flow stops here." not in SUPPORT_PROMPT
