@@ -153,8 +153,8 @@ def test_system_prompt_asks_for_image_attachment_when_missing() -> None:
 def test_handoff_prompts_pass_device_and_continue_without_greeting() -> None:
     assert "set `device_name` to the exact name of the device the conversation is about" in system_prompt()
     prompt = support_prompt()
-    assert "never greet the user, introduce yourself" in prompt
-    assert 'If a "Device under discussion" section is shown' in prompt
+    assert "never greet or introduce yourself" in prompt
+    assert '"Device under discussion" section is shown below' in prompt
 
 
 def test_farmer_and_support_prompts_are_separate() -> None:
@@ -163,142 +163,83 @@ def test_farmer_and_support_prompts_are_separate() -> None:
     assert "# ReNile Assistant" not in support_prompt()
 
 
-def test_support_prompt_hands_non_support_messages_back_to_farmer() -> None:
+def test_support_prompt_hands_new_topics_back_to_farmer() -> None:
     prompt = support_prompt()
 
-    assert "# Leaving Support" in prompt
-    assert "call transfer_to_farmer_assistant immediately and write nothing yourself" in prompt
-    assert "The only way to hand back is to call `transfer_to_farmer_assistant`" in prompt
-    assert "Short answers to your last support question" in prompt
-    assert "never transfer those back" in prompt
+    assert "Call transfer_to_farmer_assistant (and write nothing)" in prompt
+    assert "are never a new topic" in prompt
+    assert "If the transfer tool is not available, use the Out-of-Scope Reply." in prompt
 
 
-def test_support_prompt_identifies_device_before_status_check() -> None:
+def test_support_prompt_steps_are_in_order() -> None:
     prompt = support_prompt()
 
+    steps = ["# Step 1. Device", "# Step 2.", "# Step 3. WiFi", "# Step 4. 4G", "# Step 5. Power", "# Step 6.", "# Step 7."]
+    positions = [prompt.index(step) for step in steps]
+    assert positions == sorted(positions)
     assert "Today's date:" in prompt
-    assert "Look for the device name or ID anywhere in the conversation, including the message that started this transfer" in prompt
-    assert "do not ask for it again" in prompt
-    assert "Do not call get_devices_status until the device is identified" in prompt
-    assert "If a device status already checked in this conversation is shown at the end of this prompt" in prompt
-    assert "do not call get_devices_status again" in prompt
+
+
+def test_support_prompt_identifies_device_without_guessing() -> None:
+    prompt = support_prompt()
+
     assert "ممكن تقولي اسم الجهاز؟" in prompt
+    assert "picked it by number from a list" in prompt
     assert "Never guess." in prompt
+    assert "Use the device status shown below if present" in prompt
 
 
-def test_support_prompt_sensor_problem_skips_connection_and_power_checks() -> None:
+def test_support_prompt_splits_sensor_and_device_problems() -> None:
     prompt = support_prompt()
 
     assert "A. Sensor problem" in prompt
-    assert "Do NOT ask about WiFi, renewal, power, or the indicator light" in prompt
-    assert "that the sensor is not sending readings, then go to Step 7." in prompt
+    assert "Don't ask about WiFi, power, or the light." in prompt
+    assert "may need calibration" in prompt
     assert "B. Device problem" in prompt
-
-
-def test_support_prompt_orders_connection_checks_before_power() -> None:
-    prompt = support_prompt()
-
-    steps = ["# Step 1.", "# Step 2.", "# Step 3. WIFI device", "# Step 4. 4G device", "# Step 5. Power check", "# Step 6.", "# Step 7."]
-    positions = [prompt.index(step) for step in steps]
-    assert positions == sorted(positions)
-    assert "same username and password that the device was previously connected to" in prompt
-    assert "Do not ask about power before this question is answered" in prompt
-    assert 'connectivityRenewType "automatic": skip the renewal-date check and continue to Step 5' in prompt
-    assert "If the expiration date has passed, reply with the Recharge Reply. STOP the flow." in prompt
-    assert "Is the device receiving power properly, and is the indicator light on?" in prompt
-    assert "Only if the user confirms BOTH" in prompt
-
-
-def test_support_prompt_registers_complaint_before_final_reply() -> None:
-    prompt = support_prompt()
-
-    assert "# Step 7. Register the complaint" in prompt
-    assert "Only reached from Step 2A or Step 6" in prompt
-    assert "تحب نسجل شكوى لفريق ReNile عشان يتابع المشكلة مع حضرتك؟ لو موافق، ابعتلي اسم حضرتك ورقم الموبايل للتواصل." in prompt
-    assert "Would you like us to register a complaint so the ReNile team can follow up" in prompt
-    assert "Never register a complaint without the user's consent." in prompt
-    assert "If the user declines" in prompt
-    assert "Call register_complaint once" in prompt
-    assert "Never call register_complaint until the user has agreed and has written their name and phone number" in prompt
-    assert "In the turn where you ask for consent or contact details, call no tool." in prompt
-    assert '"missing": "name_and_phone", ask for the name and mobile number again' in prompt
-
-
-def test_support_prompt_splits_sensor_problems_into_no_readings_and_out_of_range() -> None:
-    prompt = support_prompt()
-
-    assert "Sensor not sending readings:" in prompt
-    assert "Readings out of range:" in prompt
-    assert "may mean the sensor needs calibration" in prompt
-    assert '"invalid_field": "phone", ask for the phone number again only' in prompt
-    assert "whether \"registered\" is true or false, reply with the Final Support Reply only" in prompt
-    assert "AND the indicator light is on, go to Step 7." in prompt
-
-
-def test_support_prompt_refuses_requests_outside_its_role_before_the_flow() -> None:
-    prompt = support_prompt()
-
-    assert "# Account problems" not in prompt
-    assert "# Outside Your Role" in prompt
-    assert prompt.index("# Outside Your Role") < prompt.index("# Step 1.")
-    assert '"محدش بيرد عليا منهم؟"' in prompt
-    assert "Never invent options, teams, transfers, or actions that do not exist" in prompt
-    assert "If `transfer_to_farmer_assistant` is not available to you for this message" in prompt
-    assert "Once the user has declined the complaint, nothing is pending" in prompt
-
-
-def test_support_prompt_ends_the_flow_on_a_declined_complaint() -> None:
-    prompt = support_prompt()
-
-    assert "If the user declines, reply with exactly the Out-of-Scope Reply and call no tool. The flow is over." in prompt
-    assert "never ask for consent, name, or phone again" in prompt
-    assert "if the user later explicitly asks to register a complaint" in prompt
-    assert "Ask the consent question only once per complaint attempt" in prompt
-
-
-def test_support_prompt_uses_the_prefetched_status() -> None:
-    prompt = support_prompt()
-
-    assert "call get_devices_status only if no status is shown" in prompt
-    assert "call get_devices_status now" not in prompt
-
-
-def test_support_prompt_repeats_the_pending_question_on_off_topic_answers() -> None:
-    prompt = support_prompt()
-
-    assert "If the current message does not answer your pending question" in prompt
-    assert "repeat that same question" in prompt
-    assert "never give the Final Support Reply early" in prompt
-
-
-def test_support_prompt_asks_connectivity_when_unknown_and_handles_missing_4g_fields() -> None:
-    prompt = support_prompt()
-
-    assert 'connectivityType null or missing' in prompt
+    assert "even if it has one sensor" in prompt
     assert "الجهاز متوصل بالواي فاي ولا بشريحة 4G؟" in prompt
-    assert "Is the device connected over WiFi or a 4G SIM?" in prompt
-    assert "If connectivityRenewType or expiration_date is missing, continue to Step 5." in prompt
-    assert "renewal fields apply only to 4G" in prompt
-    assert "even if the device has only one sensor" in prompt
+    assert "null means unknown, not disconnected" in prompt
+
+
+def test_support_prompt_wifi_power_and_recheck() -> None:
+    prompt = support_prompt()
+
+    assert "same username and password that the device was previously connected to" in prompt
+    assert "Is the device receiving power properly, and is the indicator light on?" in prompt
+    assert prompt.count("This is a valid answer, never out of scope.") == 2
+    assert "the Recharge Reply; the flow ends" in prompt
+    assert "then call get_devices_status again" in prompt
+    assert "go to Step 7 in the same reply" in prompt
+
+
+def test_support_prompt_talks_naturally_and_refuses_only_unknown_topics() -> None:
+    prompt = support_prompt()
+
+    assert "# Talking with the user" in prompt
+    assert '"محدش بيرد عليا؟"' in prompt
+    assert "before you asked the power question does not answer it" in prompt
+    assert "Out-of-Scope Reply and nothing else; never transfer it." in prompt
+    assert "Never invent steps, settings, teams, transfers, or times." in prompt
+    assert "2G to 4G" in prompt
+
+
+def test_support_prompt_registers_complaint_only_with_consent() -> None:
+    prompt = support_prompt()
+
+    assert "Never without consent." in prompt
+    assert "تحب نسجل شكوى لفريق ReNile عشان يتابع المشكلة مع حضرتك؟ لو موافق، ابعتلي اسم حضرتك ورقم الموبايل للتواصل." in prompt
+    assert "Call no tool in this turn." in prompt
+    assert "Declined → the Decline Reply." in prompt
+    assert "call register_complaint once" in prompt
+    assert '"invalid_field": "phone"' in prompt
+    assert "Never mention a complaint ID." in prompt
 
 
 def test_support_prompt_has_fixed_replies_in_both_languages() -> None:
     prompt = support_prompt()
 
-    assert "شكرًا لحضرتك، تم تسجيل الشكوى، وحد من فريق رينايل هيتواصل معاك خلال 48 ساعة إن شاء الله." in prompt
-    assert "Thank you. Your complaint has been registered, and someone from the ReNile team will contact you within 48 hours." in prompt
-    assert "تاريخ تجديد باقة الجهاز انتهى، ومحتاج تشحن الباقة." in prompt
-    assert "The renewal date has expired. You need to recharge the package." in prompt
-    assert "Decide the reply language only from the text the user actually typed" in prompt
     for reply in FLOW_END_REPLIES:
         assert reply in SUPPORT_PROMPT
-
-
-def test_support_prompt_has_fixed_power_and_wifi_replies_that_keep_the_flow_open() -> None:
-    from agent.support_prompts import SUPPORT_PROMPT
-
-    assert "reply with exactly the Power Reply. This answers your question; it is never out of scope." in SUPPORT_PROMPT
-    assert "reply with exactly the WiFi Reply. This answers your question; it is never out of scope." in SUPPORT_PROMPT
-    assert "وصّل الكهربا للجهاز كويس واتأكد إن اللمبة بتاعته منورة، وبلغني لما تنور." in SUPPORT_PROMPT
-    assert "go to Step 7, even if they also ask what to do now." in SUPPORT_PROMPT
-    assert "The flow stops here." not in SUPPORT_PROMPT
+    assert "وصّل الكهربا للجهاز كويس واتأكد إن اللمبة بتاعته منورة، وبلغني لما تنور." in prompt
+    assert "تمام يا فندم، مفيش مشكلة. لو المشكلة رجعت أو احتجت أي حاجة تانية في الجهاز، أنا موجود." in prompt
+    assert "from the user's own text in the current message only" in prompt
