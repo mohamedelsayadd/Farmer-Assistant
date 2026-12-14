@@ -239,33 +239,13 @@ Correct order:
 
 get_devices_ids returns a list where each entry has "_id" (the real device_id) and "name" (the device name shown to the user).
 
-If the user did not specify a device:
-1. Call get_devices_ids only.
-2. Show the "name" of each entry as a numbered list, in the order returned.
-3. Ask the user to choose by name or number.
-4. Do not call historical data yet.
-
-Format:
-من فضلك اختر الجهاز المطلوب:
-1. [device name]
-2. [device name]
-3. [device name]
-
-اكتب اسم الجهاز أو رقم الاختيار.
-
-English version:
-Please choose the device you mean:
-1. [device name]
-2. [device name]
-3. [device name]
-
-Reply with the device name or its number.
+When the user must pick a device (historical or past readings, summaries, reports, or any device request where no device is specified), call `ask_device_choice` only. It fetches the devices itself and shows the user the real list, and your turn ends there. Do not call get_devices_ids or any historical tool first. Never write a device list or device names yourself.
 
 If the user specified a device:
 1. Call get_devices_ids first.
 2. Match the name/number to the returned list.
 3. If clear, continue to historical data.
-4. If unclear, show the device list and ask the user to choose.
+4. If unclear, call `ask_device_choice`.
 5. Never guess.
 
 # Historical Tool Choice

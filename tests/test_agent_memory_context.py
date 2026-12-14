@@ -105,6 +105,14 @@ def test_system_prompt_hands_off_reported_support_problems() -> None:
     assert prompt.index("# Customer Support Handoff") < prompt.index("# Source of Truth")
 
 
+def test_system_prompt_lets_code_build_the_device_choice_list() -> None:
+    prompt = system_prompt()
+
+    assert "call `ask_device_choice` only" in prompt
+    assert "Never write a device list or device names yourself." in prompt
+    assert "1. [device name]" not in prompt
+
+
 def test_handoff_prompts_pass_device_and_continue_without_greeting() -> None:
     assert "set `device_name` to the exact name of the device the conversation is about" in system_prompt()
     prompt = support_prompt()

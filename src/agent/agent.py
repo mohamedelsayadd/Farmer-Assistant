@@ -2,7 +2,15 @@ import json
 from datetime import date
 from typing import Any
 
-from agents import Agent, ModelSettings, OpenAIChatCompletionsModel, RunContextWrapper, TResponseInputItem, handoff
+from agents import (
+    Agent,
+    ModelSettings,
+    OpenAIChatCompletionsModel,
+    RunContextWrapper,
+    StopAtTools,
+    TResponseInputItem,
+    handoff,
+)
 from openai import AsyncOpenAI
 from pydantic import BaseModel, Field
 
@@ -122,6 +130,8 @@ farmer_agent = Agent[AgentContext](
     instructions=instructions,
     tools=TOOLS,
     handoffs=[handoff(support_agent, input_type=SupportHandoffInput, on_handoff=remember_support_device)],
+    # The device-choice list is built in code and sent as is: the model never writes device names.
+    tool_use_behavior=StopAtTools(stop_at_tool_names=["ask_device_choice"]),
     model=model,
     model_settings=model_settings,
 )

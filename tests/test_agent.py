@@ -48,7 +48,7 @@ FARMER_AGENT = "Farmer Assistant"
 SUPPORT_MARKER = "ReNile Customer Support"
 HISTORY = [
     {"role": "user", "content": "قولي ملخص درجات الحرارة عندي اخر اسبوع"},
-    {"role": "assistant", "content": "من فضلك اختر الجهاز المطلوب:\n1. Device 1\n7. GreenHouse Control Unit"},
+    {"role": "assistant", "content": "من فضلك اختار الجهاز المطلوب:\n1. Device 1\n7. GreenHouse Control Unit"},
 ]
 
 ModelOutput = list[Any]
@@ -531,7 +531,7 @@ async def test_support_follow_up_sees_previous_device_status_without_calling_too
 async def test_handoff_device_name_reaches_support_instructions() -> None:
     history = [
         {"role": "user", "content": "عايز قرائات امبارح"},
-        {"role": "assistant", "content": "من فضلك اختر الجهاز المطلوب:\n1. Basic Water Parameters\n8. pivot_control", "agent": FARMER_AGENT},
+        {"role": "assistant", "content": "من فضلك اختار الجهاز المطلوب:\n1. Basic Water Parameters\n8. pivot_control", "agent": FARMER_AGENT},
         {"role": "user", "content": "8"},
         {"role": "assistant", "content": "مفيش قراءات وصلت من الجهاز في الفترة دي", "agent": FARMER_AGENT},
     ]
@@ -699,11 +699,11 @@ async def test_jwt_never_reaches_model_or_logs_on_support_path(caplog: pytest.Lo
 
 INVENTED_DEVICE_LIST = (
     "عشان أعرف إيه اللي حصل في مزرعتك امبارح، محتاج أختار الجهاز الأول.\n\n"
-    "من فضلك اختر الجهاز المطلوب:\n1. Pump Controller\n2. Greenhouse 1\n3. Greenhouse 2\n\n"
+    "من فضلك اختار الجهاز المطلوب:\n1. Pump Controller\n2. Greenhouse 1\n3. Greenhouse 2\n\n"
     "اكتب اسم الجهاز أو رقم الاختيار."
 )
 REAL_DEVICE_LIST = (
-    "من فضلك اختر الجهاز المطلوب:\n"
+    "من فضلك اختار الجهاز المطلوب:\n"
     + "\n".join(f"{index}. {device['name']}" for index, device in enumerate(DEVICES, start=1))
     + "\n\nاكتب اسم الجهاز أو رقم الاختيار."
 )
@@ -723,6 +723,18 @@ async def test_invented_device_list_is_rebuilt_from_real_devices(model_reply: st
 
     assert result.response == REAL_DEVICE_LIST
     assert agent.memory.events[-1] == ("assistant", REAL_DEVICE_LIST)
+
+
+async def test_ask_device_choice_ends_run_with_code_built_list(caplog: pytest.LogCaptureFixture) -> None:
+    agent, model, _ = make_agent([tool_call("ask_device_choice"), answer("unused")])
+
+    result = await run(agent, "ايه اللي حصل في مزرعتي امبارح", history=[])
+
+    assert result.response == REAL_DEVICE_LIST
+    assert len(model.calls) == 1
+    assert agent.memory.events[-1] == ("assistant", REAL_DEVICE_LIST)
+    assert agent.memory.agents == [FARMER_AGENT]
+    assert "device_list_grounded" not in caplog.text
 
 
 async def test_english_device_list_is_rebuilt_in_english() -> None:
