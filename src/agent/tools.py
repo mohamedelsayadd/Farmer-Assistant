@@ -37,6 +37,8 @@ class AgentContext:
     plant_prediction: dict[str, Any] | None = None
     # What the user actually typed (history + current message); register_complaint checks the phone against it.
     user_messages: list[str] = field(default_factory=list)
+    # Set by the handoff callbacks: at most one handoff per request.
+    handed_off: bool = False
 
 
 Context = RunContextWrapper[AgentContext]

@@ -50,6 +50,7 @@ HISTORY = [
     {"role": "user", "content": "قولي ملخص درجات الحرارة عندي اخر اسبوع"},
     {"role": "assistant", "content": "من فضلك اختار الجهاز المطلوب:\n1. Device 1\n7. GreenHouse Control Unit"},
 ]
+IMAGE = UploadedImage(filename="p.jpg", content_type="image/jpeg", content=b"x")
 
 ModelOutput = list[Any]
 
@@ -60,9 +61,12 @@ class FakeModel(Model):
     def __init__(self, responses: list[ModelOutput]) -> None:
         self.responses = responses
         self.calls: list[tuple[str | None, list[Any]]] = []
+        # Names of the tools and handoffs offered to the model on each call.
+        self.offered: list[set[str]] = []
 
     async def get_response(self, system_instructions: str | None, input: Any, *args: Any, **kwargs: Any) -> ModelResponse:
         self.calls.append((system_instructions, json.loads(json.dumps(input, default=_dump_item))))
+        self.offered.append({tool.name for tool in kwargs["tools"]} | {item.tool_name for item in kwargs["handoffs"]})
         output = self.responses[min(len(self.calls), len(self.responses)) - 1]
         return ModelResponse(output=output, usage=Usage(), response_id=None)
 
@@ -413,7 +417,8 @@ def test_support_agent_is_a_handoff_not_a_tool() -> None:
     assert support_agent.name == "Customer Support Agent"
     assert "get_devices_status" not in {tool.name for tool in farmer_agent.tools}
     assert {tool.name for tool in support_agent.tools} == {"get_devices_status", "register_complaint"}
-    assert support_agent.handoffs == [farmer_agent]
+    assert [item.agent_name for item in support_agent.handoffs] == [farmer_agent.name]
+    assert support_agent.handoffs[0].tool_name == HANDBACK
     assert "Handles device connectivity" in support_agent.handoff_description
     assert "account" not in support_agent.handoff_description.split("Not for")[0]
     assert "data-package" in support_agent.handoff_description
@@ -601,6 +606,67 @@ async def test_status_prefetch_failure_is_logged_and_handoff_continues(caplog: p
     assert result.response == "ممكن تقولي اسم الجهاز؟"
     assert STATUS_SECTION not in model.calls[1][0]
     assert "support_status_prefetch_failed conversation_id=conversation-1" in caplog.text
+
+
+async def test_handoff_is_logged_with_conversation_and_agents(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO)
+    agent, _, _ = make_agent([tool_call(HANDOFF), answer("next")])
+
+    await run(agent, "الجهاز مش شغال", history=[])
+
+    assert (
+        "agent_handoff conversation_id=conversation-1 from_agent=Farmer Assistant to_agent=Customer Support Agent"
+        in caplog.text
+    )
+
+
+async def test_only_one_handoff_per_request_farmer_to_support() -> None:
+    agent, model, _ = make_agent([tool_call(HANDOFF), tool_call(HANDBACK, call_id="call-2"), answer("مش هقدر")])
+
+    result = await run(agent, "الجهاز مش شغال", history=[])
+
+    assert HANDOFF in model.offered[0]
+    assert HANDBACK not in model.offered[1]
+    assert result.tool_outputs[-1].output == f"Tool '{HANDBACK}' not found."
+    assert result.response == "مش هقدر"
+    assert agent.memory.agents == [SUPPORT_AGENT]
+
+
+async def test_only_one_handoff_per_request_support_to_farmer() -> None:
+    history = [
+        {"role": "user", "content": "الجهاز 7 مش شغال"},
+        {"role": "assistant", "content": "متأكد إن الواي فاي في الموقع شغال؟", "agent": SUPPORT_AGENT},
+    ]
+    agent, model, _ = make_agent([tool_call(HANDBACK), answer("الطماطم مناسبة للشتا.")])
+
+    await run(agent, "أزرع إيه في الشتا؟", history=history)
+
+    assert HANDBACK in model.offered[0]
+    assert HANDOFF not in model.offered[1]
+    assert agent.memory.agents == [FARMER_AGENT]
+
+
+async def test_image_starts_at_farmer_even_mid_support() -> None:
+    history = [
+        {"role": "user", "content": "الجهاز 7 مش شغال"},
+        {"role": "assistant", "content": "متأكد إن الواي فاي في الموقع شغال؟", "agent": SUPPORT_AGENT},
+    ]
+    agent, model, _ = make_agent([tool_call("plant_diseases_detection"), answer("النبات مصاب")])
+
+    result = await run(agent, "قولي ايه المرض", history=history, image=IMAGE)
+
+    assert SUPPORT_MARKER not in model.calls[0][0]
+    assert HANDOFF not in model.offered[0]
+    assert "plant_diseases_detection" in model.offered[0]
+    assert result.chat.disease == "potato early blight"
+    assert agent.memory.agents == [FARMER_AGENT]
+
+
+def test_starting_agent_with_image_is_farmer() -> None:
+    history = [{"role": "assistant", "content": "متأكد إن الواي فاي في الموقع شغال؟", "agent": SUPPORT_AGENT}]
+
+    assert starting_agent(history) is support_agent
+    assert starting_agent(history, has_image=True) is farmer_agent
 
 
 async def test_support_hands_unrelated_message_back_to_farmer() -> None:

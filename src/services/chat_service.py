@@ -1,4 +1,5 @@
 import logging
+from dataclasses import replace
 from time import perf_counter
 from typing import Any
 
@@ -32,7 +33,8 @@ class ChatService:
         self._tool_cache = tool_cache
         self._plant_disease_client = plant_disease_client
         # Tests pass RunConfig(model=...) to swap in a fake model; production uses the agents' own.
-        self._run_config = run_config or RunConfig()
+        # Tools and handoffs hidden by is_enabled can still be called by the model: it gets an error and continues.
+        self._run_config = replace(run_config or RunConfig(), tool_not_found_behavior="return_error_to_model")
 
     @observe(name="farmer-assistant-chat", capture_input=False)
     async def chat(self, request: ChatRequest) -> ChatResponse:
@@ -64,7 +66,9 @@ class ChatService:
                     user_messages=[item["content"] for item in history if item["role"] == "user"] + [request.message],
                 )
                 response, agent_name = await self.run_agent(
-                    starting_agent(history), context, build_messages(history, request.message, request.image)
+                    starting_agent(history, has_image=request.image is not None),
+                    context,
+                    build_messages(history, request.message, request.image)
                 )
                 await self._memory.append(request.conversation_id, "user", request.message)
                 await self._memory.append(request.conversation_id, "assistant", response, agent=agent_name)

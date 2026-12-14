@@ -240,6 +240,7 @@ def test_support_prompt_refuses_requests_outside_its_role_before_the_flow() -> N
     assert prompt.index("# Outside Your Role") < prompt.index("# Step 1.")
     assert '"محدش بيرد عليا منهم؟"' in prompt
     assert "Never invent options, teams, transfers, or actions that do not exist" in prompt
+    assert "If `transfer_to_farmer_assistant` is not available to you for this message" in prompt
     assert "Once the user has declined the complaint, nothing is pending" in prompt
 
 
