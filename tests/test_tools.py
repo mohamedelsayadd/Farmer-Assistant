@@ -8,10 +8,11 @@ from agents.tool_context import ToolContext
 import httpx
 
 from agent.tools import (
+    PLANT_DIAGNOSIS_FAILED_REPLIES,
     SUPPORT_TOOLS,
-    TOOL_FAILED_MESSAGE,
     TOOLS,
     AgentContext,
+    ask_device_choice,
     get_current_alerts,
     get_current_readings,
     get_devices_ids,
@@ -21,10 +22,12 @@ from agent.tools import (
     paginate_snapshot,
     plant_diseases_detection,
     register_complaint,
+    reply_language,
 )
 from conftest import FakeToolCache, build_settings
 from models.schemas.chat import UploadedImage
 from providers.renile_client import ReNileClient
+from services.chat_request_processor import IMAGE_UPLOAD_MESSAGE
 
 SCHEMAS = {
     tool.name: {"description": tool.description, "parameters": tool.params_json_schema}
@@ -48,13 +51,15 @@ def test_exposed_tool_names() -> None:
         "get_current_readings",
         "get_current_alerts",
         "get_devices_ids",
+        "ask_device_choice",
         "get_last_duration_summary",
         "get_specific_time_readings",
     }
 
 
 @pytest.mark.parametrize(
-    "name", ["get_devices_ids", "plant_diseases_detection", "get_devices_status", "get_current_alerts"]
+    "name",
+    ["get_devices_ids", "plant_diseases_detection", "get_devices_status", "get_current_alerts", "ask_device_choice"],
 )
 def test_argumentless_tools_have_no_agent_arguments(name: str) -> None:
     assert SCHEMAS[name]["parameters"]["properties"] == {}
@@ -464,8 +469,101 @@ async def test_plant_diseases_detection_tool_requires_an_image() -> None:
 
     result = await invoke(plant_diseases_detection, context)
 
-    assert result == TOOL_FAILED_MESSAGE
+    assert result == PLANT_DIAGNOSIS_FAILED_REPLIES["ar"]
     assert context.plant_prediction is None
+
+
+class FailingPlantDiseaseClient:
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
+    async def predict(self, image_bytes: bytes, filename: str, content_type: str | None) -> dict:
+        raise self.error
+
+
+_PREDICT_REQUEST = httpx.Request("POST", "http://plant/api/v1/predict")
+
+
+@pytest.mark.parametrize(
+    ("error", "logged"),
+    [
+        (httpx.HTTPStatusError("boom", request=_PREDICT_REQUEST, response=httpx.Response(500, request=_PREDICT_REQUEST)), "status_code=500"),
+        (httpx.ReadTimeout("timed out", request=_PREDICT_REQUEST), "status_code=None error_type=ReadTimeout"),
+    ],
+)
+@pytest.mark.parametrize(("user_messages", "language"), [(["شخص النبات"], "ar"), (["What disease is this?"], "en")])
+async def test_plant_tool_failure_returns_fixed_reply(
+    caplog: pytest.LogCaptureFixture, error: Exception, logged: str, user_messages: list[str], language: str
+) -> None:
+    context = _context(image=UploadedImage(filename="plant.jpg", content_type="image/jpeg", content=b"fake-image"))
+    context.plant_disease_client = FailingPlantDiseaseClient(error)  # type: ignore[assignment]
+    context.user_messages = user_messages
+
+    result = await invoke(plant_diseases_detection, context)
+
+    assert result == PLANT_DIAGNOSIS_FAILED_REPLIES[language]
+    assert context.plant_failed is True
+    assert context.plant_prediction is None
+    assert "plant_diagnosis_failed conversation_id=conversation-1" in caplog.text
+    assert logged in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("user_messages", "expected"),
+    [
+        (["عايز قراءات امبارح"], "ar"),
+        (["Show yesterday readings"], "en"),
+        (["عايز readings امبارح"], "ar"),
+        (["What happened yesterday?", IMAGE_UPLOAD_MESSAGE], "en"),
+        ([IMAGE_UPLOAD_MESSAGE], "ar"),
+        (["Show yesterday readings", "8"], "en"),
+        ([], "ar"),
+    ],
+)
+def test_reply_language(user_messages: list[str], expected: str) -> None:
+    assert reply_language(user_messages) == expected
+
+
+@pytest.mark.parametrize(
+    ("user_messages", "expected"),
+    [
+        (["ايه اللي حصل في مزرعتي امبارح"], "من فضلك اختار الجهاز المطلوب:\n1. Device 1\n\nاكتب اسم الجهاز أو رقم الاختيار."),
+        (["What happened yesterday?"], "Please choose the device you mean:\n1. Device 1\n\nReply with the device name or its number."),
+    ],
+)
+async def test_ask_device_choice_lists_real_devices_in_order(user_messages: list[str], expected: str) -> None:
+    tool_cache = FakeToolCache()
+    context = _context(tool_cache)
+    context.user_messages = user_messages
+
+    result = await invoke(ask_device_choice, context)
+
+    assert result == expected
+    assert tool_cache.stored_results == [("conversation-1", "get_devices_ids", {}, BACKEND_DEVICES_IDS)]
+
+
+class NoDevicesReNileClient(FakeReNileClient):
+    async def get_devices_ids(self, jwt: str) -> list[dict]:
+        return []
+
+
+class DownReNileClient(FakeReNileClient):
+    async def get_devices_ids(self, jwt: str) -> list[dict]:
+        raise httpx.ConnectError("renile down")
+
+
+@pytest.mark.parametrize("client", [NoDevicesReNileClient(), DownReNileClient()])
+async def test_ask_device_choice_without_devices_or_on_failure_returns_unavailable(
+    caplog: pytest.LogCaptureFixture, client: FakeReNileClient
+) -> None:
+    context = _context()
+    context.renile_client = client  # type: ignore[assignment]
+    context.user_messages = ["قراءات امبارح"]
+
+    result = await invoke(ask_device_choice, context)
+
+    assert result == "عذراً، البيانات غير متاحة حالياً."
+    assert "device_choice_failed conversation_id=conversation-1" in caplog.text
 
 
 def _complaint_context(user_messages: list[str] | None = None) -> AgentContext:

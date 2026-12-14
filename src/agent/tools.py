@@ -37,9 +37,29 @@ class AgentContext:
     plant_prediction: dict[str, Any] | None = None
     # What the user actually typed (history + current message); register_complaint checks the phone against it.
     user_messages: list[str] = field(default_factory=list)
+    # Set by the handoff callbacks: at most one handoff per request.
+    handed_off: bool = False
+    # Set when plant diagnosis failed; ChatService then replies with the fixed failure text.
+    plant_failed: bool = False
 
 
 Context = RunContextWrapper[AgentContext]
+
+PLANT_DIAGNOSIS_FAILED_REPLIES = {
+    "ar": "خدمة تشخيص أمراض النباتات مش متاحة دلوقتي، جرّب تبعت الصورة تاني بعد شوية.",
+    "en": "The plant disease diagnosis service isn't available right now. Please try sending the image again in a little while.",
+}
+
+
+def reply_language(user_messages: list[str]) -> str:
+    """Language of the user's most recent text message, ignoring bracketed markers; Arabic by default."""
+    for message in reversed(user_messages):
+        text = re.sub(r"\[[^\]]*\]", "", message)
+        if re.search(r"[؀-ۿ]", text):
+            return "ar"
+        if re.search(r"[A-Za-z]", text):
+            return "en"
+    return "ar"
 
 
 def tool_failed(ctx: RunContextWrapper[Any], error: Exception) -> str:
@@ -51,7 +71,36 @@ def tool_failed(ctx: RunContextWrapper[Any], error: Exception) -> str:
     return TOOL_FAILED_MESSAGE
 
 
-@function_tool(failure_error_function=tool_failed)
+def plant_tool_failed(ctx: RunContextWrapper[AgentContext], error: Exception) -> str:
+    if not isinstance(error, (ValueError, httpx.HTTPError, ModelBehaviorError)):
+        raise error
+    context = ctx.context
+    status_code = error.response.status_code if isinstance(error, httpx.HTTPStatusError) else None
+    logger.error(
+        "plant_diagnosis_failed conversation_id=%s status_code=%s error_type=%s",
+        context.conversation_id,
+        status_code,
+        type(error).__name__,
+        exc_info=error,
+    )
+    context.plant_failed = True
+    return PLANT_DIAGNOSIS_FAILED_REPLIES[reply_language(context.user_messages)]
+
+
+def device_choice_failed(ctx: RunContextWrapper[AgentContext], error: Exception) -> str:
+    # Under StopAtTools this output is the user's reply, so it must be the fixed unavailable text.
+    if not isinstance(error, (ValueError, httpx.HTTPError, ModelBehaviorError)):
+        raise error
+    context = ctx.context
+    logger.error("device_choice_failed conversation_id=%s", context.conversation_id, exc_info=error)
+    return DEVICE_LIST_REPLIES[reply_language(context.user_messages)][2]
+
+
+def has_image(ctx: RunContextWrapper[AgentContext], agent: Any) -> bool:
+    return ctx.context.image is not None
+
+
+@function_tool(failure_error_function=plant_tool_failed, is_enabled=has_image)
 async def plant_diseases_detection(ctx: Context) -> str:
     """Diagnose an uploaded plant image for disease. Use when the current user request includes a plant image upload."""
     context = ctx.context
@@ -90,6 +139,19 @@ async def get_current_readings(ctx: Context, start_device: int = 1) -> str:
 async def get_devices_ids(ctx: Context) -> str:
     """Get the user's available farm devices and their IDs. Required before answering historical readings questions."""
     return _dump("get_devices_ids", await _devices(ctx.context))
+
+
+@function_tool(failure_error_function=device_choice_failed)
+async def ask_device_choice(ctx: Context) -> str:
+    """Show the user the numbered list of their devices and ask them to pick one. Use whenever the user must
+    choose a device (historical readings, summaries, or any request with no clear device). Your turn ends here."""
+    context = ctx.context
+    devices = await _devices(context)
+    reply = device_choice_reply(devices, reply_language(context.user_messages))
+    if reply is None:
+        raise ValueError("ask_device_choice found no devices")
+    logger.info("tool_call_completed tool_name=ask_device_choice conversation_id=%s", context.conversation_id)
+    return reply
 
 
 @function_tool(failure_error_function=tool_failed)
@@ -154,13 +216,16 @@ async def get_devices_status(ctx: Context) -> str:
     Returns "devices", each with: id, name, connectivityType (WIFI or 4G), connectivityRenewType
     (automatic or manual, 4G only), expiration_date (manual 4G renewal only), and readings per sensor
     (value, unit, last_read_at, normal_range)."""
+    return _dump("get_devices_status", await fetch_devices_status(ctx.context))
+
+
+async def fetch_devices_status(context: AgentContext) -> dict[str, Any]:
     # Always fetched fresh, then saved so later support turns see it in the support instructions.
-    context = ctx.context
     result = await context.renile_client.get_devices_status(context.jwt)
     await context.tool_cache.set(
         conversation_id=context.conversation_id, tool_name="get_devices_status", arguments={}, result=result
     )
-    return _dump("get_devices_status", result)
+    return result
 
 
 @function_tool(failure_error_function=tool_failed)
@@ -215,6 +280,7 @@ TOOLS = [
     get_current_readings,
     get_current_alerts,
     get_devices_ids,
+    ask_device_choice,
     get_last_duration_summary,
     get_specific_time_readings,
 ]
@@ -242,7 +308,7 @@ async def _historical(
 
 
 DEVICE_LIST_REPLIES = {
-    "ar": ("من فضلك اختر الجهاز المطلوب:", "اكتب اسم الجهاز أو رقم الاختيار.", "عذراً، البيانات غير متاحة حالياً."),
+    "ar": ("من فضلك اختار الجهاز المطلوب:", "اكتب اسم الجهاز أو رقم الاختيار.", "عذراً، البيانات غير متاحة حالياً."),
     "en": ("Please choose the device you mean:", "Reply with the device name or its number.", "Sorry, the data is not available right now."),
 }
 # A reply that asks the user to pick from a list of their devices (canonical header or a free-worded variant).
@@ -262,25 +328,33 @@ async def ground_device_list(reply: str, context: AgentContext) -> str:
     if not DEVICE_CHOICE_PATTERN.search(reply) or len(NUMBERED_LINE_PATTERN.findall(reply)) < 2:
         return reply
     language = "ar" if re.search(r"[\u0600-\u06FF]", reply) else "en"
-    header, footer, unavailable = DEVICE_LIST_REPLIES[language]
+    unavailable = DEVICE_LIST_REPLIES[language][2]
     try:
         devices = await _devices(context)
     except (ValueError, httpx.HTTPError):
         logger.exception("device_list_grounding_failed conversation_id=%s", context.conversation_id)
         return unavailable
-    names = [str(device["name"]) for device in devices if isinstance(device, dict) and device.get("name")] if isinstance(devices, list) else []
-    if not names:
+    grounded = device_choice_reply(devices, language)
+    if grounded is None:
         return unavailable
-    listing = "\n".join(f"{index}. {name}" for index, name in enumerate(names, start=1))
-    grounded = f"{header}\n{listing}\n\n{footer}"
     if grounded != reply.strip():
         logger.warning(
             "device_list_grounded conversation_id=%s devices=%s reply_preview=%s",
             context.conversation_id,
-            len(names),
+            len(devices),
             json_preview(reply),
         )
     return grounded
+
+
+def device_choice_reply(devices: Any, language: str) -> str | None:
+    """The numbered device-choice list built from the get_devices_ids result; None when it has no device names."""
+    names = [str(device["name"]) for device in devices if isinstance(device, dict) and device.get("name")] if isinstance(devices, list) else []
+    if not names:
+        return None
+    header, footer, _ = DEVICE_LIST_REPLIES[language]
+    listing = "\n".join(f"{index}. {name}" for index, name in enumerate(names, start=1))
+    return f"{header}\n{listing}\n\n{footer}"
 
 
 async def _devices(context: AgentContext) -> Any:

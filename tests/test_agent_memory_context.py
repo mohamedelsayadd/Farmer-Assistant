@@ -27,10 +27,29 @@ def test_system_prompt_restricts_answers_to_agriculture_and_device_readings() ->
     prompt = system_prompt()
 
     assert "Only answer questions about agriculture" in prompt
-    assert "Any message related to agriculture, farm devices, or device readings is in scope" in prompt
+    assert "Any message about agriculture or viewing this user's farm/device readings is in scope" in prompt
+    assert "they always go to the Customer Support Agent; never answer them yourself" in prompt
     assert "Refuse any question outside agriculture, devices, or farm/device readings" in prompt
-    assert "آسف، مقدرش أرد على سؤالك , أقدر بس" in prompt
-    assert "Sorry, I can't answer that." in prompt
+    assert "any account question or device/account configuration how-to" in prompt
+
+
+OUT_OF_SCOPE_AR = (
+    "آسف، مقدرش أساعد حضرتك في الموضوع ده، لأنه خارج اختصاصي. أقدر أساعدك بس في المواضيع الزراعية، "
+    "وقراءات مزرعتك، وأمراض النباتات، ومشاكل اتصال الأجهزة أو قراءاتها."
+)
+OUT_OF_SCOPE_EN = (
+    "Sorry, I can't help with that, as it's outside my scope. I can only help with agriculture, your farm "
+    "readings, plant diseases, and problems with your devices' connectivity or readings."
+)
+
+
+def test_both_prompts_use_the_new_out_of_scope_reply() -> None:
+    for prompt in (system_prompt(), support_prompt()):
+        assert "Out-of-Scope Reply" in prompt
+        assert OUT_OF_SCOPE_AR in prompt
+        assert OUT_OF_SCOPE_EN in prompt
+        assert "آسف، مقدرش أرد على سؤالك" not in prompt
+        assert "Sorry, I can't answer that." not in prompt
 
 
 def test_system_prompt_sets_response_language_and_blocks_pre_2026_readings() -> None:
@@ -52,12 +71,14 @@ def test_system_prompt_answers_capability_help_question() -> None:
     prompt = system_prompt()
 
     assert "تقدر تساعدني ازاي؟" in prompt
-    assert "أقدر أساعدك في تلات حاجات أساسية:" in prompt
-    assert "I can help you with three main things:" in prompt
+    assert "أقدر أساعدك في أربع حاجات أساسية:" in prompt
+    assert "I can help you with four main things:" in prompt
     assert "تشخيص مشاكل النبات" in prompt
     assert "قراءات المزرعة" in prompt
     assert "استشارات زراعية" in prompt
     assert "Agricultural advice" in prompt
+    assert "مشاكل اتصال الأجهزة أو قراءاتها" in prompt
+    assert "Device connectivity or readings problems" in prompt
 
 
 def test_system_prompt_answers_general_agriculture_questions_without_tools() -> None:
@@ -89,7 +110,7 @@ def test_system_prompt_hands_off_reported_support_problems() -> None:
     prompt = system_prompt()
 
     assert "# Customer Support Handoff" in prompt
-    assert "The user's message reports a problem, however vague" in prompt
+    assert "reports a problem, however vague" in prompt
     assert "whether or not the message names a device, sensor, or reading" in prompt
     assert '"جهاز X مش بيبعت أي قراءات"' in prompt
     assert '"عندي مشكلة في جهازي"' in prompt
@@ -103,6 +124,30 @@ def test_system_prompt_hands_off_reported_support_problems() -> None:
     assert "The only way to transfer is to call `transfer_to_customer_support_agent`" in prompt
     assert "Problem reports are never refused" in prompt
     assert prompt.index("# Customer Support Handoff") < prompt.index("# Source of Truth")
+
+
+def test_system_prompt_routes_connectivity_to_support_but_not_account_or_configuration() -> None:
+    prompt = system_prompt()
+
+    for example in ('"ازاي اتأكد من الاتصال"', '"الكهربا فاصلة؟"', '"الجهاز متصل ولا لأ؟"', '"اللمبة مش منورة"', '"القراءات طالعة غريبة"'):
+        assert example in prompt
+    assert "Never transfer these; reply with exactly the Out-of-Scope Reply instead" in prompt
+    assert '"إزاي أحوّل الجهاز لواي فاي؟"' in prompt
+    assert "never explain how to check the connection, power, or indicator light" in prompt
+    assert "write no text in that message" in prompt
+    assert "مش عارف أدخل على حسابي" not in prompt
+
+
+def test_system_prompt_lets_code_build_the_device_choice_list() -> None:
+    prompt = system_prompt()
+
+    assert "call `ask_device_choice` only" in prompt
+    assert "Never write a device list or device names yourself." in prompt
+    assert "1. [device name]" not in prompt
+
+
+def test_system_prompt_asks_for_image_attachment_when_missing() -> None:
+    assert "ask them to send the plant image again as an attachment" in system_prompt()
 
 
 def test_handoff_prompts_pass_device_and_continue_without_greeting() -> None:
@@ -190,12 +235,32 @@ def test_support_prompt_splits_sensor_problems_into_no_readings_and_out_of_range
     assert "AND the indicator light is on, go to Step 7." in prompt
 
 
-def test_support_prompt_handles_account_problems_before_device_identification() -> None:
+def test_support_prompt_refuses_requests_outside_its_role_before_the_flow() -> None:
     prompt = support_prompt()
 
-    assert "# Account problems" in prompt
-    assert "Do not call any tool and do not ask for a device." in prompt
-    assert prompt.index("# Account problems") < prompt.index("# Step 1.")
+    assert "# Account problems" not in prompt
+    assert "# Outside Your Role" in prompt
+    assert prompt.index("# Outside Your Role") < prompt.index("# Step 1.")
+    assert '"محدش بيرد عليا منهم؟"' in prompt
+    assert "Never invent options, teams, transfers, or actions that do not exist" in prompt
+    assert "If `transfer_to_farmer_assistant` is not available to you for this message" in prompt
+    assert "Once the user has declined the complaint, nothing is pending" in prompt
+
+
+def test_support_prompt_ends_the_flow_on_a_declined_complaint() -> None:
+    prompt = support_prompt()
+
+    assert "If the user declines, reply with exactly the Out-of-Scope Reply and call no tool. The flow is over." in prompt
+    assert "never ask for consent, name, or phone again" in prompt
+    assert "if the user later explicitly asks to register a complaint" in prompt
+    assert "Ask the consent question only once per complaint attempt" in prompt
+
+
+def test_support_prompt_uses_the_prefetched_status() -> None:
+    prompt = support_prompt()
+
+    assert "call get_devices_status only if no status is shown" in prompt
+    assert "call get_devices_status now" not in prompt
 
 
 def test_support_prompt_repeats_the_pending_question_on_off_topic_answers() -> None:

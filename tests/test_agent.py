@@ -14,9 +14,10 @@ from openai.types.responses import ResponseFunctionToolCall, ResponseOutputMessa
 from redis.exceptions import RedisError
 
 from agent.agent import FALLBACK_RESPONSE, MAX_TOOL_ROUNDS, farmer_agent, starting_agent, support_agent
-from agent.tools import TOOL_FAILED_MESSAGE, resolve_device_id
+from agent.tools import PLANT_DIAGNOSIS_FAILED_REPLIES, TOOL_FAILED_MESSAGE, resolve_device_id
 from conftest import FakeToolCache
 from models.schemas.chat import ChatRequest, ChatResponse, UploadedImage
+from services.chat_request_processor import IMAGE_UPLOAD_MESSAGE
 from services.chat_service import ChatService
 
 DEVICES = [{"_id": f"device-{index}", "name": f"Device {index}"} for index in range(1, 7)] + [
@@ -48,8 +49,9 @@ FARMER_AGENT = "Farmer Assistant"
 SUPPORT_MARKER = "ReNile Customer Support"
 HISTORY = [
     {"role": "user", "content": "قولي ملخص درجات الحرارة عندي اخر اسبوع"},
-    {"role": "assistant", "content": "من فضلك اختر الجهاز المطلوب:\n1. Device 1\n7. GreenHouse Control Unit"},
+    {"role": "assistant", "content": "من فضلك اختار الجهاز المطلوب:\n1. Device 1\n7. GreenHouse Control Unit"},
 ]
+IMAGE = UploadedImage(filename="p.jpg", content_type="image/jpeg", content=b"x")
 
 ModelOutput = list[Any]
 
@@ -60,9 +62,12 @@ class FakeModel(Model):
     def __init__(self, responses: list[ModelOutput]) -> None:
         self.responses = responses
         self.calls: list[tuple[str | None, list[Any]]] = []
+        # Names of the tools and handoffs offered to the model on each call.
+        self.offered: list[set[str]] = []
 
     async def get_response(self, system_instructions: str | None, input: Any, *args: Any, **kwargs: Any) -> ModelResponse:
         self.calls.append((system_instructions, json.loads(json.dumps(input, default=_dump_item))))
+        self.offered.append({tool.name for tool in kwargs["tools"]} | {item.tool_name for item in kwargs["handoffs"]})
         output = self.responses[min(len(self.calls), len(self.responses)) - 1]
         return ModelResponse(output=output, usage=Usage(), response_id=None)
 
@@ -133,6 +138,12 @@ class FakePlantDiseaseClient:
         return {"is_plant": True, "is_healthy": False, "disease": "potato early blight", "source": "yolo"}
 
 
+class FailingPlantDiseaseClient:
+    async def predict(self, image_bytes: bytes, filename: str, content_type: str | None) -> dict:
+        request = httpx.Request("POST", "http://plant/api/v1/predict")
+        raise httpx.HTTPStatusError("boom", request=request, response=httpx.Response(500, request=request))
+
+
 class FakeMemory:
     def __init__(self, history: list[dict]) -> None:
         self.history = history
@@ -182,13 +193,15 @@ def make_agent(
     return harness, harness.model, harness.renile_client
 
 
-async def run(harness: Harness, message: str = "7", history: list | None = None, image: Any = None) -> Result:
+async def run(
+    harness: Harness, message: str = "7", history: list | None = None, image: Any = None, plant_client: Any = None
+) -> Result:
     harness.memory = FakeMemory(HISTORY if history is None else history)
     service = ChatService(
         memory=harness.memory,  # type: ignore[arg-type]
         renile_client=harness.renile_client,  # type: ignore[arg-type]
         tool_cache=harness.tool_cache,
-        plant_disease_client=FakePlantDiseaseClient(),  # type: ignore[arg-type]
+        plant_disease_client=plant_client or FakePlantDiseaseClient(),
         run_config=RunConfig(model=harness.model),
     )
     chat = await service.chat(
@@ -340,13 +353,39 @@ async def test_failed_tool_is_reported_to_model_and_run_continues(caplog: pytest
     assert "runtime-jwt" not in caplog.text
 
 
-async def test_plant_tool_without_image_fails() -> None:
-    agent, _, _ = make_agent([tool_call("plant_diseases_detection"), answer("ابعت صورة")])
+async def test_plant_tool_hidden_without_image() -> None:
+    agent, model, _ = make_agent([tool_call("plant_diseases_detection"), answer("ابعت الصورة كمرفق")])
 
-    result = await run(agent, "شخص النبات", history=[])
+    result = await run(agent, "بعتلك الصوره", history=[])
 
-    assert result.tool_outputs[0].output == TOOL_FAILED_MESSAGE
+    assert "plant_diseases_detection" not in model.offered[0]
+    # A call to the hidden tool is reported back to the model instead of failing the turn.
+    assert result.tool_outputs[0].output == "Tool 'plant_diseases_detection' not found."
+    assert result.response == "ابعت الصورة كمرفق"
+    assert agent.memory.events[-1] == ("assistant", "ابعت الصورة كمرفق")
     assert (result.chat.source, result.chat.disease) == (None, None)
+
+
+async def test_plant_failure_reply_is_fixed(caplog: pytest.LogCaptureFixture) -> None:
+    agent, model, _ = make_agent([tool_call("plant_diseases_detection"), answer("عذراً، البيانات غير متاحة حالياً. ارفع الصورة تاني")])
+
+    result = await run(agent, "قولي ايه المرض", history=[], image=IMAGE, plant_client=FailingPlantDiseaseClient())
+
+    assert result.response == PLANT_DIAGNOSIS_FAILED_REPLIES["ar"]
+    assert result.tool_outputs[0].output == PLANT_DIAGNOSIS_FAILED_REPLIES["ar"]
+    assert len(model.calls) == 2
+    assert agent.memory.events[-1] == ("assistant", PLANT_DIAGNOSIS_FAILED_REPLIES["ar"])
+    assert (result.chat.source, result.chat.disease) == (None, None)
+    assert "plant_diagnosis_failed conversation_id=conversation-1 status_code=500" in caplog.text
+
+
+async def test_plant_failure_reply_follows_last_text_language_for_image_only_message() -> None:
+    history = [{"role": "user", "content": "What is wrong with my tomato?"}, {"role": "assistant", "content": "Send a photo."}]
+    agent, _, _ = make_agent([tool_call("plant_diseases_detection"), answer("unused")])
+
+    result = await run(agent, IMAGE_UPLOAD_MESSAGE, history=history, image=IMAGE, plant_client=FailingPlantDiseaseClient())
+
+    assert result.response == PLANT_DIAGNOSIS_FAILED_REPLIES["en"]
 
 
 async def test_redis_error_in_tool_is_not_reported_to_model() -> None:
@@ -413,17 +452,19 @@ def test_support_agent_is_a_handoff_not_a_tool() -> None:
     assert support_agent.name == "Customer Support Agent"
     assert "get_devices_status" not in {tool.name for tool in farmer_agent.tools}
     assert {tool.name for tool in support_agent.tools} == {"get_devices_status", "register_complaint"}
-    assert support_agent.handoffs == [farmer_agent]
-    assert "problem the user reports with their devices" in support_agent.handoff_description
+    assert [item.agent_name for item in support_agent.handoffs] == [farmer_agent.name]
+    assert support_agent.handoffs[0].tool_name == HANDBACK
+    assert "Handles device connectivity" in support_agent.handoff_description
+    assert "account" not in support_agent.handoff_description.split("Not for")[0]
+    assert "data-package" in support_agent.handoff_description
 
 
-async def test_device_problem_is_handed_off_to_support_which_checks_status() -> None:
+STATUS_SECTION = "# Device status already checked in this conversation"
+
+
+async def test_device_problem_is_handed_off_to_support_with_status_prefetched() -> None:
     agent, model, renile_client = make_agent(
-        [
-            tool_call(HANDOFF),
-            tool_call("get_devices_status", call_id="call-2"),
-            answer("تاريخ تجديد باقة الجهاز انتهى، ومحتاج تشحن الباقة."),
-        ]
+        [tool_call(HANDOFF), answer("تاريخ تجديد باقة الجهاز انتهى، ومحتاج تشحن الباقة.")]
     )
 
     result = await run(agent, "جهاز GreenHouse Control Unit مش شغال", history=[])
@@ -434,21 +475,21 @@ async def test_device_problem_is_handed_off_to_support_which_checks_status() -> 
     assert SUPPORT_MARKER not in instructions[0]
     assert all(SUPPORT_MARKER in text for text in instructions[1:])
     assert "Today's date:" in instructions[1]
-    assert [item.name for item in result.tool_outputs] == [HANDOFF, "get_devices_status"]
-    assert json.loads(result.tool_outputs[1].output) == DEVICES_STATUS
+    assert STATUS_SECTION in instructions[1]
+    assert [item.name for item in result.tool_outputs] == [HANDOFF]
     assert agent.memory.events == [
         ("user", "جهاز GreenHouse Control Unit مش شغال"),
         ("assistant", "تاريخ تجديد باقة الجهاز انتهى، ومحتاج تشحن الباقة."),
     ]
 
 
-async def test_support_asks_for_device_before_checking_status() -> None:
+async def test_support_asks_for_device_with_status_prefetched() -> None:
     agent, model, renile_client = make_agent([tool_call(HANDOFF), answer("ممكن تقولي اسم الجهاز؟")])
 
     result = await run(agent, "الجهاز مش شغال", history=[])
 
     assert result.response == "ممكن تقولي اسم الجهاز؟"
-    assert renile_client.status_calls == 0
+    assert renile_client.status_calls == 1
     assert SUPPORT_MARKER in model.calls[-1][0]
 
 
@@ -531,16 +572,12 @@ async def test_support_follow_up_sees_previous_device_status_without_calling_too
 async def test_handoff_device_name_reaches_support_instructions() -> None:
     history = [
         {"role": "user", "content": "عايز قرائات امبارح"},
-        {"role": "assistant", "content": "من فضلك اختر الجهاز المطلوب:\n1. Basic Water Parameters\n8. pivot_control", "agent": FARMER_AGENT},
+        {"role": "assistant", "content": "من فضلك اختار الجهاز المطلوب:\n1. Basic Water Parameters\n8. pivot_control", "agent": FARMER_AGENT},
         {"role": "user", "content": "8"},
         {"role": "assistant", "content": "مفيش قراءات وصلت من الجهاز في الفترة دي", "agent": FARMER_AGENT},
     ]
     agent, model, renile_client = make_agent(
-        [
-            tool_call(HANDOFF, {"device_name": "pivot_control"}),
-            tool_call("get_devices_status", call_id="call-2"),
-            answer("متأكد إن الواي فاي في الموقع شغال؟"),
-        ]
+        [tool_call(HANDOFF, {"device_name": "pivot_control"}), answer("متأكد إن الواي فاي في الموقع شغال؟")]
     )
 
     await run(agent, "طيب ازاي اعرف المشكلة؟", history=history)
@@ -557,12 +594,114 @@ async def test_handoff_without_device_adds_no_device_section() -> None:
     assert "# Device under discussion" not in model.calls[-1][0]
 
 
-async def test_support_instructions_have_no_status_section_before_status_check() -> None:
-    agent, model, _ = make_agent([tool_call(HANDOFF), answer("ممكن تقولي اسم الجهاز؟")])
+async def test_handoff_without_device_clears_device_from_earlier_handoff() -> None:
+    cache = FakeToolCache({("support_device", "{}"): {"device_name": "Old Pump"}})
+    agent, model, _ = make_agent([tool_call(HANDOFF, {"device_name": None}), answer("ممكن تقولي اسم الجهاز؟")], tool_cache=cache)
+
+    await run(agent, "عندي مشكلة تانية في جهاز", history=[])
+
+    assert "# Device under discussion" not in model.calls[-1][0]
+    assert "Old Pump" not in model.calls[-1][0]
+
+
+@pytest.mark.parametrize("device_name", ["GreenHouse Control Unit", None])
+async def test_handoff_prefetches_status_into_first_support_prompt(device_name: str | None) -> None:
+    agent, model, renile_client = make_agent([tool_call(HANDOFF, {"device_name": device_name}), answer("next")])
 
     await run(agent, "الجهاز مش شغال", history=[])
 
-    assert "# Device status already checked" not in model.calls[-1][0]
+    assert renile_client.status_calls == 1
+    assert STATUS_SECTION in model.calls[1][0]
+    assert json.dumps(DEVICES_STATUS, ensure_ascii=False, separators=(",", ":")) in model.calls[1][0]
+
+
+async def test_handoff_refreshes_stale_cached_status() -> None:
+    stale = {"devices": [{"id": "stale-device", "name": "Stale"}]}
+    agent, model, _ = make_agent(
+        [tool_call(HANDOFF), answer("next")], tool_cache=FakeToolCache({("get_devices_status", "{}"): stale})
+    )
+
+    await run(agent, "الجهاز مش شغال", history=[])
+
+    assert "stale-device" not in model.calls[1][0]
+    assert json.dumps(DEVICES_STATUS, ensure_ascii=False, separators=(",", ":")) in model.calls[1][0]
+
+
+async def test_status_prefetch_failure_is_logged_and_handoff_continues(caplog: pytest.LogCaptureFixture) -> None:
+    class DownStatusReNileClient(FakeReNileClient):
+        async def get_devices_status(self, jwt: str) -> dict:
+            raise httpx.ConnectError("renile down")
+
+    agent, model, _ = make_agent(
+        [tool_call(HANDOFF), answer("ممكن تقولي اسم الجهاز؟")], renile_client=DownStatusReNileClient()
+    )
+
+    result = await run(agent, "الجهاز مش شغال", history=[])
+
+    assert result.response == "ممكن تقولي اسم الجهاز؟"
+    assert STATUS_SECTION not in model.calls[1][0]
+    assert "support_status_prefetch_failed conversation_id=conversation-1" in caplog.text
+
+
+async def test_handoff_is_logged_with_conversation_and_agents(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO)
+    agent, _, _ = make_agent([tool_call(HANDOFF), answer("next")])
+
+    await run(agent, "الجهاز مش شغال", history=[])
+
+    assert (
+        "agent_handoff conversation_id=conversation-1 from_agent=Farmer Assistant to_agent=Customer Support Agent"
+        in caplog.text
+    )
+
+
+async def test_only_one_handoff_per_request_farmer_to_support() -> None:
+    agent, model, _ = make_agent([tool_call(HANDOFF), tool_call(HANDBACK, call_id="call-2"), answer("مش هقدر")])
+
+    result = await run(agent, "الجهاز مش شغال", history=[])
+
+    assert HANDOFF in model.offered[0]
+    assert HANDBACK not in model.offered[1]
+    assert result.tool_outputs[-1].output == f"Tool '{HANDBACK}' not found."
+    assert result.response == "مش هقدر"
+    assert agent.memory.agents == [SUPPORT_AGENT]
+
+
+async def test_only_one_handoff_per_request_support_to_farmer() -> None:
+    history = [
+        {"role": "user", "content": "الجهاز 7 مش شغال"},
+        {"role": "assistant", "content": "متأكد إن الواي فاي في الموقع شغال؟", "agent": SUPPORT_AGENT},
+    ]
+    agent, model, _ = make_agent([tool_call(HANDBACK), answer("الطماطم مناسبة للشتا.")])
+
+    await run(agent, "أزرع إيه في الشتا؟", history=history)
+
+    assert HANDBACK in model.offered[0]
+    assert HANDOFF not in model.offered[1]
+    assert agent.memory.agents == [FARMER_AGENT]
+
+
+async def test_image_starts_at_farmer_even_mid_support() -> None:
+    history = [
+        {"role": "user", "content": "الجهاز 7 مش شغال"},
+        {"role": "assistant", "content": "متأكد إن الواي فاي في الموقع شغال؟", "agent": SUPPORT_AGENT},
+    ]
+    agent, model, _ = make_agent([tool_call("plant_diseases_detection"), answer("النبات مصاب")])
+
+    result = await run(agent, "قولي ايه المرض", history=history, image=IMAGE)
+
+    assert SUPPORT_MARKER not in model.calls[0][0]
+    assert HANDOFF not in model.offered[0]
+    assert "plant_diseases_detection" in model.offered[0]
+    assert result.chat.disease == "potato early blight"
+    assert agent.memory.agents == [FARMER_AGENT]
+
+
+def test_starting_agent_with_image_is_farmer() -> None:
+    history = [{"role": "assistant", "content": "متأكد إن الواي فاي في الموقع شغال؟", "agent": SUPPORT_AGENT}]
+
+    assert starting_agent(history) is support_agent
+    assert starting_agent(history, has_image=True) is farmer_agent
 
 
 async def test_support_hands_unrelated_message_back_to_farmer() -> None:
@@ -628,14 +767,14 @@ async def test_support_flow_sees_device_connectivity(status: dict, reply: str) -
             return status
 
     agent, model, renile_client = make_agent(
-        [tool_call(HANDOFF), tool_call("get_devices_status", call_id="call-2"), answer(reply), answer("next")],
+        [tool_call(HANDOFF), answer(reply), answer("next")],
         renile_client=StatusReNileClient(),
     )
 
     result = await run(agent, "جهاز GreenHouse Control Unit واقف خالص", history=[])
 
     assert result.response == reply
-    assert json.loads(result.tool_outputs[1].output) == status
+    assert json.dumps(status, ensure_ascii=False, separators=(",", ":")) in model.calls[1][0]
     assert agent.memory.agents == [SUPPORT_AGENT]
 
     history = [
@@ -699,11 +838,11 @@ async def test_jwt_never_reaches_model_or_logs_on_support_path(caplog: pytest.Lo
 
 INVENTED_DEVICE_LIST = (
     "عشان أعرف إيه اللي حصل في مزرعتك امبارح، محتاج أختار الجهاز الأول.\n\n"
-    "من فضلك اختر الجهاز المطلوب:\n1. Pump Controller\n2. Greenhouse 1\n3. Greenhouse 2\n\n"
+    "من فضلك اختار الجهاز المطلوب:\n1. Pump Controller\n2. Greenhouse 1\n3. Greenhouse 2\n\n"
     "اكتب اسم الجهاز أو رقم الاختيار."
 )
 REAL_DEVICE_LIST = (
-    "من فضلك اختر الجهاز المطلوب:\n"
+    "من فضلك اختار الجهاز المطلوب:\n"
     + "\n".join(f"{index}. {device['name']}" for index, device in enumerate(DEVICES, start=1))
     + "\n\nاكتب اسم الجهاز أو رقم الاختيار."
 )
@@ -723,6 +862,18 @@ async def test_invented_device_list_is_rebuilt_from_real_devices(model_reply: st
 
     assert result.response == REAL_DEVICE_LIST
     assert agent.memory.events[-1] == ("assistant", REAL_DEVICE_LIST)
+
+
+async def test_ask_device_choice_ends_run_with_code_built_list(caplog: pytest.LogCaptureFixture) -> None:
+    agent, model, _ = make_agent([tool_call("ask_device_choice"), answer("unused")])
+
+    result = await run(agent, "ايه اللي حصل في مزرعتي امبارح", history=[])
+
+    assert result.response == REAL_DEVICE_LIST
+    assert len(model.calls) == 1
+    assert agent.memory.events[-1] == ("assistant", REAL_DEVICE_LIST)
+    assert agent.memory.agents == [FARMER_AGENT]
+    assert "device_list_grounded" not in caplog.text
 
 
 async def test_english_device_list_is_rebuilt_in_english() -> None:
