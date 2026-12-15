@@ -8,6 +8,7 @@ from typing import Any
 import httpx
 from agents import ModelBehaviorError, RunContextWrapper, function_tool
 
+from agent.support_guards import add_reading_freshness
 from core.config import get_settings
 from core.logging import json_preview
 from memory.tool_cache import ToolCache
@@ -215,13 +216,14 @@ async def get_devices_status(ctx: Context) -> str:
     """Get the status of each of the user's devices, for troubleshooting a device problem the user reported.
     Returns "devices", each with: id, name, connectivityType (WIFI or 4G), connectivityRenewType
     (automatic or manual, 4G only), expiration_date (manual 4G renewal only), and readings per sensor
-    (value, unit, last_read_at, normal_range)."""
+    (value, unit, last_read_at, normal_range), sending_readings (newest reading at most 30 minutes old) and
+    minutes_since_last_reading."""
     return _dump("get_devices_status", await fetch_devices_status(ctx.context))
 
 
 async def fetch_devices_status(context: AgentContext) -> dict[str, Any]:
     # Always fetched fresh, then saved so later support turns see it in the support instructions.
-    result = await context.renile_client.get_devices_status(context.jwt)
+    result = add_reading_freshness(await context.renile_client.get_devices_status(context.jwt))
     await context.tool_cache.set(
         conversation_id=context.conversation_id, tool_name="get_devices_status", arguments={}, result=result
     )

@@ -252,5 +252,5 @@ def test_support_prompt_has_fixed_replies_in_both_languages() -> None:
     for reply in FLOW_END_REPLIES:
         assert reply in SUPPORT_PROMPT
     assert "وصّل الكهربا للجهاز كويس واتأكد إن اللمبة بتاعته منورة، وبلغني لما تنور." in prompt
-    assert "تمام يا فندم، مفيش مشكلة. لو المشكلة رجعت أو احتجت أي حاجة تانية في الجهاز، أنا موجود." in prompt
+    assert "بعتذر منك, الموضوع ده خارج نطاق اختصاصي، لكن أقدر أساعدك في الأمور الزراعية، وقراءات المزرعة، وأمراض النباتات، وتشخيص مشاكل الأجهزة والحساسات، وتقديم الشكاوى المتعلقة بيها." in prompt
     assert "from the user's own text in the current message only" in prompt
